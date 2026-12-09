@@ -1,0 +1,917 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "Root"
+{
+    def Material "AbyssalSolid" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "66af0351-6aa8-529c-aebe-e30878713f74"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float4 inputs:uHandPosL = (0, 0, 0, 0)
+        float4 inputs:uHandPosR = (0, 0, 0, 0)
+        float4 inputs:uTorchDir = (0, 0, -1, 0)
+        float4 inputs:uSonar0Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar0Meta = (0, 2.4, 0, 0)
+        float4 inputs:uSonar1Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar1Meta = (0, 2.4, 0, 0)
+        asset inputs:detailTex = @../Assets/placeholder_detail.png@
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        asset inputs:groundTex = @../Assets/placeholder_ground.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalSolid/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalSolid/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "NormO"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "TwoSide"
+        {
+            uniform token info:id = "ND_twosidedsign"
+            float outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:vcol", "inputs:uv0", "inputs:uTime", "outputs:outOffset"]
+            asset inputs:sourceFile = @../Assets/abyssal_solid_vert.glsl@
+            string inputs:functionName = "solidVert"
+            color4f inputs:vcol.connect = </Root/AbyssalSolid/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalSolid/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalSolid.inputs:uTime>
+            float3 outputs:outOffset
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:posO", "inputs:normW", "inputs:normO", "inputs:camW", "inputs:twoSide", "inputs:vcol", "inputs:uv0", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uTorchDir", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "inputs:detailTex", "inputs:causTex", "inputs:groundTex", "outputs:outColor"]
+            asset inputs:sourceFile = @../Assets/abyssal_solid_frag.glsl@
+            string inputs:functionName = "solidFrag"
+            float3 inputs:posW.connect = </Root/AbyssalSolid/PosW.outputs:out>
+            float3 inputs:posO.connect = </Root/AbyssalSolid/PosO.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalSolid/NormW.outputs:out>
+            float3 inputs:normO.connect = </Root/AbyssalSolid/NormO.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalSolid/CamW.outputs:out>
+            float inputs:twoSide.connect = </Root/AbyssalSolid/TwoSide.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalSolid/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalSolid/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalSolid.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalSolid.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalSolid.inputs:rootRot>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalSolid.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalSolid.inputs:uHandPosR>
+            float4 inputs:uTorchDir.connect = </Root/AbyssalSolid.inputs:uTorchDir>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalSolid.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalSolid.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalSolid.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalSolid.inputs:uSonar1Meta>
+            asset inputs:detailTex.connect = </Root/AbyssalSolid.inputs:detailTex>
+            asset inputs:causTex.connect = </Root/AbyssalSolid.inputs:causTex>
+            asset inputs:groundTex.connect = </Root/AbyssalSolid.inputs:groundTex>
+            color3f outputs:outColor
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalSolid/FragCF.outputs:outColor>
+            float inputs:opacity = 1
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalSolid/VertCF.outputs:outOffset>
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalFlora" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "4715a97e-5389-5c84-a32f-42a223addc3c"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float4 inputs:uHandPosL = (0, 0, 0, 0)
+        float4 inputs:uHandPosR = (0, 0, 0, 0)
+        float4 inputs:uTorchDir = (0, 0, -1, 0)
+        float4 inputs:uSonar0Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar0Meta = (0, 2.4, 0, 0)
+        float4 inputs:uSonar1Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar1Meta = (0, 2.4, 0, 0)
+        asset inputs:detailTex = @../Assets/placeholder_detail.png@
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalFlora/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalFlora/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "TwoSide"
+        {
+            uniform token info:id = "ND_twosidedsign"
+            float outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+        def Shader "Uv1"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 1
+            float2 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:vcol", "inputs:uv0", "inputs:uTime", "inputs:rootRot", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "outputs:outOffset"]
+            asset inputs:sourceFile = @../Assets/abyssal_flora_vert.glsl@
+            string inputs:functionName = "floraVert"
+            float3 inputs:posO.connect = </Root/AbyssalFlora/PosO.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalFlora/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalFlora/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalFlora.inputs:uTime>
+            float4 inputs:rootRot.connect = </Root/AbyssalFlora.inputs:rootRot>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalFlora.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalFlora.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalFlora.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalFlora.inputs:uSonar1Meta>
+            float3 outputs:outOffset
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:normW", "inputs:camW", "inputs:twoSide", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uTorchDir", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "inputs:detailTex", "inputs:causTex", "outputs:outColor"]
+            asset inputs:sourceFile = @../Assets/abyssal_flora_frag.glsl@
+            string inputs:functionName = "floraFrag"
+            float3 inputs:posW.connect = </Root/AbyssalFlora/PosW.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalFlora/NormW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalFlora/CamW.outputs:out>
+            float inputs:twoSide.connect = </Root/AbyssalFlora/TwoSide.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalFlora/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalFlora/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalFlora/Uv1.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalFlora.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalFlora.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalFlora.inputs:rootRot>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalFlora.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalFlora.inputs:uHandPosR>
+            float4 inputs:uTorchDir.connect = </Root/AbyssalFlora.inputs:uTorchDir>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalFlora.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalFlora.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalFlora.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalFlora.inputs:uSonar1Meta>
+            asset inputs:detailTex.connect = </Root/AbyssalFlora.inputs:detailTex>
+            asset inputs:causTex.connect = </Root/AbyssalFlora.inputs:causTex>
+            color3f outputs:outColor
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalFlora/FragCF.outputs:outColor>
+            float inputs:opacity = 1
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalFlora/VertCF.outputs:outOffset>
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalCreature" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "5530dc7b-a471-5317-a6db-888e40a6e1ed"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float inputs:mantaPhase = 0
+        float inputs:mantaExcite = 0
+        float4 inputs:uHandPosL = (0, 0, 0, 0)
+        float4 inputs:uHandPosR = (0, 0, 0, 0)
+        float4 inputs:uTorchDir = (0, 0, -1, 0)
+        float4 inputs:uSonar0Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar0Meta = (0, 2.4, 0, 0)
+        float4 inputs:uSonar1Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar1Meta = (0, 2.4, 0, 0)
+        asset inputs:detailTex = @../Assets/placeholder_detail.png@
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalCreature/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalCreature/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "NormO"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+        def Shader "Uv1"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 1
+            float2 outputs:out
+        }
+        def Shader "Uv2"
+        {
+            uniform token info:id = "ND_texcoord_vector4"
+            int inputs:index = 2
+            float4 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:normW", "inputs:normO", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootRot", "inputs:mantaPhase", "inputs:mantaExcite", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "outputs:outOffset", "outputs:outNorm"]
+            asset inputs:sourceFile = @../Assets/abyssal_creature_vert.glsl@
+            string inputs:functionName = "creatureVert"
+            float3 inputs:posO.connect = </Root/AbyssalCreature/PosO.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalCreature/NormW.outputs:out>
+            float3 inputs:normO.connect = </Root/AbyssalCreature/NormO.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalCreature/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalCreature/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalCreature/Uv1.outputs:out>
+            float4 inputs:uv2.connect = </Root/AbyssalCreature/Uv2.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalCreature.inputs:uTime>
+            float4 inputs:rootRot.connect = </Root/AbyssalCreature.inputs:rootRot>
+            float inputs:mantaPhase.connect = </Root/AbyssalCreature.inputs:mantaPhase>
+            float inputs:mantaExcite.connect = </Root/AbyssalCreature.inputs:mantaExcite>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalCreature.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalCreature.inputs:uHandPosR>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalCreature.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalCreature.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalCreature.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalCreature.inputs:uSonar1Meta>
+            float3 outputs:outOffset
+            float3 outputs:outNorm
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:normW", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:mantaPhase", "inputs:mantaExcite", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uTorchDir", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "inputs:detailTex", "inputs:causTex", "outputs:outColor"]
+            asset inputs:sourceFile = @../Assets/abyssal_creature_frag.glsl@
+            string inputs:functionName = "creatureFrag"
+            float3 inputs:posW.connect = </Root/AbyssalCreature/PosW.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalCreature/NormW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalCreature/CamW.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalCreature/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalCreature/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalCreature/Uv1.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalCreature.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalCreature.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalCreature.inputs:rootRot>
+            float inputs:mantaPhase.connect = </Root/AbyssalCreature.inputs:mantaPhase>
+            float inputs:mantaExcite.connect = </Root/AbyssalCreature.inputs:mantaExcite>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalCreature.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalCreature.inputs:uHandPosR>
+            float4 inputs:uTorchDir.connect = </Root/AbyssalCreature.inputs:uTorchDir>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalCreature.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalCreature.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalCreature.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalCreature.inputs:uSonar1Meta>
+            asset inputs:detailTex.connect = </Root/AbyssalCreature.inputs:detailTex>
+            asset inputs:causTex.connect = </Root/AbyssalCreature.inputs:causTex>
+            color3f outputs:outColor
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalCreature/FragCF.outputs:outColor>
+            float inputs:opacity = 1
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalCreature/VertCF.outputs:outOffset>
+            float3 inputs:normal.connect = </Root/AbyssalCreature/VertCF.outputs:outNorm>
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalJelly" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "72c6fcce-36c0-5bff-90ae-57673f6f94d1"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float4 inputs:uHandPosL = (0, 0, 0, 0)
+        float4 inputs:uHandPosR = (0, 0, 0, 0)
+        float4 inputs:uSonar0Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar0Meta = (0, 2.4, 0, 0)
+        float4 inputs:uSonar1Pos = (0, 0, 0, 0)
+        float4 inputs:uSonar1Meta = (0, 2.4, 0, 0)
+        token outputs:mtlx:surface.connect = </Root/AbyssalJelly/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalJelly/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "TwoSide"
+        {
+            uniform token info:id = "ND_twosidedsign"
+            float outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+        def Shader "Uv1"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 1
+            float2 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uTime", "inputs:rootRot", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "outputs:outOffset"]
+            asset inputs:sourceFile = @../Assets/abyssal_jelly_vert.glsl@
+            string inputs:functionName = "jellyVert"
+            float3 inputs:posO.connect = </Root/AbyssalJelly/PosO.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalJelly/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalJelly/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalJelly/Uv1.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalJelly.inputs:uTime>
+            float4 inputs:rootRot.connect = </Root/AbyssalJelly.inputs:rootRot>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalJelly.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalJelly.inputs:uHandPosR>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalJelly.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalJelly.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalJelly.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalJelly.inputs:uSonar1Meta>
+            float3 outputs:outOffset
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:normW", "inputs:camW", "inputs:twoSide", "inputs:vcol", "inputs:uv0", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uHandPosL", "inputs:uHandPosR", "inputs:uSonar0Pos", "inputs:uSonar0Meta", "inputs:uSonar1Pos", "inputs:uSonar1Meta", "outputs:outColor", "outputs:outAlpha"]
+            asset inputs:sourceFile = @../Assets/abyssal_jelly_frag.glsl@
+            string inputs:functionName = "jellyFrag"
+            float3 inputs:posW.connect = </Root/AbyssalJelly/PosW.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalJelly/NormW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalJelly/CamW.outputs:out>
+            float inputs:twoSide.connect = </Root/AbyssalJelly/TwoSide.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalJelly/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalJelly/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalJelly.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalJelly.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalJelly.inputs:rootRot>
+            float4 inputs:uHandPosL.connect = </Root/AbyssalJelly.inputs:uHandPosL>
+            float4 inputs:uHandPosR.connect = </Root/AbyssalJelly.inputs:uHandPosR>
+            float4 inputs:uSonar0Pos.connect = </Root/AbyssalJelly.inputs:uSonar0Pos>
+            float4 inputs:uSonar0Meta.connect = </Root/AbyssalJelly.inputs:uSonar0Meta>
+            float4 inputs:uSonar1Pos.connect = </Root/AbyssalJelly.inputs:uSonar1Pos>
+            float4 inputs:uSonar1Meta.connect = </Root/AbyssalJelly.inputs:uSonar1Meta>
+            color3f outputs:outColor
+            float outputs:outAlpha
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalJelly/FragCF.outputs:outColor>
+            float inputs:opacity.connect = </Root/AbyssalJelly/FragCF.outputs:outAlpha>
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalJelly/VertCF.outputs:outOffset>
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalWater" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "8f9d802f-d66d-5132-a24f-13d1812566bb"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalWater/UnlitSurface.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:camW", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:causTex", "outputs:outColor"]
+            asset inputs:sourceFile = @../Assets/abyssal_water_frag.glsl@
+            string inputs:functionName = "waterFrag"
+            float3 inputs:posW.connect = </Root/AbyssalWater/PosW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalWater/CamW.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalWater.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalWater.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalWater.inputs:rootRot>
+            asset inputs:causTex.connect = </Root/AbyssalWater.inputs:causTex>
+            color3f outputs:outColor
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalWater/FragCF.outputs:outColor>
+            float inputs:opacity = 1
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalSky" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "955f1d14-4f19-5627-a24a-7bf9854bef86"
+        }
+    )
+    {
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        token outputs:mtlx:surface.connect = </Root/AbyssalSky/UnlitSurface.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:camW", "inputs:rootPos", "inputs:rootRot", "outputs:outColor"]
+            asset inputs:sourceFile = @../Assets/abyssal_sky_frag.glsl@
+            string inputs:functionName = "skyFrag"
+            float3 inputs:posW.connect = </Root/AbyssalSky/PosW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalSky/CamW.outputs:out>
+            float4 inputs:rootPos.connect = </Root/AbyssalSky.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalSky.inputs:rootRot>
+            color3f outputs:outColor
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalSky/FragCF.outputs:outColor>
+            float inputs:opacity = 1
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalFx" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "dabfeda8-a018-5f32-bd1f-16375ed9bed6"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float4 inputs:uSwimFlow = (0, 0, 0, 0)
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalFx/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalFx/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+        def Shader "Uv1"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 1
+            float2 outputs:out
+        }
+        def Shader "Uv2"
+        {
+            uniform token info:id = "ND_texcoord_vector4"
+            int inputs:index = 2
+            float4 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uSwimFlow", "outputs:outOffset"]
+            asset inputs:sourceFile = @../Assets/abyssal_fx_vert.glsl@
+            string inputs:functionName = "fxVert"
+            float3 inputs:posO.connect = </Root/AbyssalFx/PosO.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalFx/CamW.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalFx/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalFx/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalFx/Uv1.outputs:out>
+            float4 inputs:uv2.connect = </Root/AbyssalFx/Uv2.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalFx.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalFx.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalFx.inputs:rootRot>
+            float4 inputs:uSwimFlow.connect = </Root/AbyssalFx.inputs:uSwimFlow>
+            float3 outputs:outOffset
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:normW", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:causTex", "outputs:outColor", "outputs:outAlpha"]
+            asset inputs:sourceFile = @../Assets/abyssal_fx_frag.glsl@
+            string inputs:functionName = "fxFrag"
+            float3 inputs:posW.connect = </Root/AbyssalFx/PosW.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalFx/NormW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalFx/CamW.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalFx/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalFx/Uv0.outputs:out>
+            float2 inputs:uv1.connect = </Root/AbyssalFx/Uv1.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalFx.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalFx.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalFx.inputs:rootRot>
+            asset inputs:causTex.connect = </Root/AbyssalFx.inputs:causTex>
+            color3f outputs:outColor
+            float outputs:outAlpha
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalFx/FragCF.outputs:outColor>
+            float inputs:opacity.connect = </Root/AbyssalFx/FragCF.outputs:outAlpha>
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalFx/VertCF.outputs:outOffset>
+            token outputs:out
+        }
+    }
+
+    def Material "AbyssalInteract" (
+        customData = {
+            bool applyToneMapping = 0
+            string materialType = "SHADER_GRAPH"
+            float opacityThreshold = 0
+            string shaderGraphGuid = "373913d3-9cbe-5790-bae1-559f289f8087"
+        }
+    )
+    {
+        float inputs:uTime = 0
+        float4 inputs:rootPos = (0, 0, 0, 0)
+        float4 inputs:rootRot = (1, 0, 0.62, 1)
+        float4 inputs:uInteractParam = (0, 0.1, 0, 0)
+        float4 inputs:uInteractVel = (0, 0, 0, 0)
+        asset inputs:causTex = @../Assets/placeholder_caus.png@
+        token outputs:mtlx:surface.connect = </Root/AbyssalInteract/UnlitSurface.outputs:out>
+        token outputs:spatial:vertex.connect = </Root/AbyssalInteract/GeomMod.outputs:out>
+
+        def Shader "PosW"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "PosO"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "object"
+            float3 outputs:out
+        }
+        def Shader "NormW"
+        {
+            uniform token info:id = "ND_normal_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "CamW"
+        {
+            uniform token info:id = "ND__cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "TwoSide"
+        {
+            uniform token info:id = "ND_twosidedsign"
+            float outputs:out
+        }
+        def Shader "VCol"
+        {
+            uniform token info:id = "ND_geomcolor_color4"
+            color4f outputs:out
+        }
+        def Shader "Uv0"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+
+        def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:vcol", "inputs:uv0", "inputs:uTime", "inputs:uInteractParam", "inputs:uInteractVel", "outputs:outOffset"]
+            asset inputs:sourceFile = @../Assets/abyssal_interact_vert.glsl@
+            string inputs:functionName = "interactVert"
+            float3 inputs:posO.connect = </Root/AbyssalInteract/PosO.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalInteract/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalInteract/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalInteract.inputs:uTime>
+            float4 inputs:uInteractParam.connect = </Root/AbyssalInteract.inputs:uInteractParam>
+            float4 inputs:uInteractVel.connect = </Root/AbyssalInteract.inputs:uInteractVel>
+            float3 outputs:outOffset
+        }
+
+        def NodeGraph "FragCF" ( customData = { bool isCustomFunction = 1 } )
+        {
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posW", "inputs:normW", "inputs:camW", "inputs:twoSide", "inputs:vcol", "inputs:uv0", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uInteractParam", "inputs:causTex", "outputs:outColor", "outputs:outAlpha"]
+            asset inputs:sourceFile = @../Assets/abyssal_interact_frag.glsl@
+            string inputs:functionName = "interactFrag"
+            float3 inputs:posW.connect = </Root/AbyssalInteract/PosW.outputs:out>
+            float3 inputs:normW.connect = </Root/AbyssalInteract/NormW.outputs:out>
+            float3 inputs:camW.connect = </Root/AbyssalInteract/CamW.outputs:out>
+            float inputs:twoSide.connect = </Root/AbyssalInteract/TwoSide.outputs:out>
+            color4f inputs:vcol.connect = </Root/AbyssalInteract/VCol.outputs:out>
+            float2 inputs:uv0.connect = </Root/AbyssalInteract/Uv0.outputs:out>
+            float inputs:uTime.connect = </Root/AbyssalInteract.inputs:uTime>
+            float4 inputs:rootPos.connect = </Root/AbyssalInteract.inputs:rootPos>
+            float4 inputs:rootRot.connect = </Root/AbyssalInteract.inputs:rootRot>
+            float4 inputs:uInteractParam.connect = </Root/AbyssalInteract.inputs:uInteractParam>
+            asset inputs:causTex.connect = </Root/AbyssalInteract.inputs:causTex>
+            color3f outputs:outColor
+            float outputs:outAlpha
+        }
+
+        def Shader "UnlitSurface" {
+            uniform token info:id = "ND__unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/AbyssalInteract/FragCF.outputs:outColor>
+            float inputs:opacity.connect = </Root/AbyssalInteract/FragCF.outputs:outAlpha>
+            float inputs:opacityThreshold = 0
+            bool inputs:applyPostProcessToneMap = 0
+            bool inputs:hasPremultipliedAlpha = 0
+            token outputs:out
+        }
+        def Shader "GeomMod" {
+            uniform token info:id = "ND_geometrymodifier_vertexshader"
+            float3 inputs:modelPositionOffset.connect = </Root/AbyssalInteract/VertCF.outputs:outOffset>
+            token outputs:out
+        }
+    }
+
+    def Sphere "BindSolid" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalSolid>
+        double radius = 0.05
+    }
+    def Sphere "BindFlora" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalFlora>
+        double radius = 0.05
+    }
+    def Sphere "BindCreature" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalCreature>
+        double radius = 0.05
+    }
+    def Sphere "BindJelly" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalJelly>
+        double radius = 0.05
+    }
+    def Sphere "BindWater" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalWater>
+        double radius = 0.05
+    }
+    def Sphere "BindSky" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalSky>
+        double radius = 0.05
+    }
+    def Sphere "BindFx" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalFx>
+        double radius = 0.05
+    }
+    def Sphere "BindInteract" ( prepend apiSchemas = ["MaterialBindingAPI"] )
+    {
+        rel material:binding = </Root/AbyssalInteract>
+        double radius = 0.05
+    }
+}

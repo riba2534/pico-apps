@@ -1,0 +1,200 @@
+package com.riba2534.stardrift.game
+
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** One arc-length sample of the track centerline with its local frame. */
+data class TrackSample(
+    val s: Float,
+    val pos: Vec3,
+    val forward: Vec3,
+    val right: Vec3,
+    val up: Vec3,
+    /** Signed curvature in the horizontal plane (1/m), positive = turning left. */
+    val curvature: Float,
+    val bank: Float,
+)
+
+data class BoostPad(val s: Float, val d: Float, val length: Float = 6f, val halfWidth: Float = 2.2f)
+
+/**
+ * Closed race track built from a centripetal Catmull-Rom spline through original control points,
+ * resampled at a fixed arc-length step so every system can index it by distance `s`.
+ */
+class Track(
+    controlPoints: List<Vec3> = DEFAULT_LAYOUT,
+    val halfWidth: Float = 7f,
+    val step: Float = 1f,
+) {
+    val samples: List<TrackSample>
+    val length: Float
+    val boostPads: List<BoostPad>
+    val gateDistances: List<Float>
+    val minBound: Vec3
+    val maxBound: Vec3
+
+    init {
+        val dense = sampleSpline(controlPoints, 40)
+        // cumulative arc length of the dense polyline
+        val cum = FloatArray(dense.size + 1)
+        for (i in dense.indices) {
+            val a = dense[i]
+            val b = dense[(i + 1) % dense.size]
+            cum[i + 1] = cum[i] + (b - a).length()
+        }
+        length = cum[dense.size]
+        val count = (length / step).toInt()
+        val positions = ArrayList<Vec3>(count)
+        var j = 0
+        for (k in 0 until count) {
+            val target = k * length / count
+            while (cum[j + 1] < target) j++
+            val segLen = cum[j + 1] - cum[j]
+            val t = if (segLen > 0) (target - cum[j]) / segLen else 0f
+            positions += Vec3.lerp(dense[j], dense[(j + 1) % dense.size], t)
+        }
+        val realStep = length / count
+        val n = positions.size
+        val fwd = List(n) { i -> (positions[(i + 1) % n] - positions[(i - 1 + n) % n]).normalized() }
+        // signed horizontal curvature from heading change
+        val heading = FloatArray(n) { i -> atan2(-fwd[i].x, -fwd[i].z) }
+        val rawCurv = FloatArray(n) { i ->
+            wrapAngle(heading[(i + 1) % n] - heading[(i - 1 + n) % n]) / (2 * realStep)
+        }
+        // smooth curvature so banking does not jitter
+        val curv = FloatArray(n) { i ->
+            var acc = 0f
+            for (o in -6..6) acc += rawCurv[(i + o + n) % n]
+            acc / 13f
+        }
+        samples = List(n) { i ->
+            val f = fwd[i]
+            val bank = (curv[i] * 9f).coerceIn(-0.28f, 0.28f) // up to ~16 degrees, leaning into the turn
+            val flatRight = (f cross Vec3.UP).normalized()
+            val flatUp = (flatRight cross f).normalized()
+            // bank: rotate the frame around forward so the surface tilts into the curve
+            val rot = Quat.axisAngle(f, -bank)
+            val up = rot.rotate(flatUp).normalized()
+            val right = rot.rotate(flatRight).normalized()
+            TrackSample(i * realStep, positions[i], f, right, up, curv[i], bank)
+        }
+        boostPads = listOf(
+            BoostPad(length * 0.06f, 0f),
+            BoostPad(length * 0.31f, -3.2f),
+            BoostPad(length * 0.55f, 3.2f),
+            BoostPad(length * 0.83f, 0f),
+        )
+        gateDistances = (1 until 12).map { it * length / 12f }
+        var mn = Vec3(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
+        var mx = Vec3(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        for (p in positions) {
+            mn = Vec3(min(mn.x, p.x), min(mn.y, p.y), min(mn.z, p.z))
+            mx = Vec3(max(mx.x, p.x), max(mx.y, p.y), max(mx.z, p.z))
+        }
+        minBound = mn
+        maxBound = mx
+    }
+
+    fun wrap(s: Float): Float {
+        val r = s % length
+        return if (r < 0) r + length else r
+    }
+
+    /** Interpolated frame at distance [s] (wrapped). */
+    fun sampleAt(s: Float): TrackSample {
+        val w = wrap(s)
+        val f = w / samples[1].s
+        val i0 = floor(f).toInt() % samples.size
+        val i1 = (i0 + 1) % samples.size
+        val t = f - floor(f)
+        val a = samples[i0]
+        val b = samples[i1]
+        return TrackSample(
+            w,
+            Vec3.lerp(a.pos, b.pos, t),
+            Vec3.lerp(a.forward, b.forward, t).normalized(),
+            Vec3.lerp(a.right, b.right, t).normalized(),
+            Vec3.lerp(a.up, b.up, t).normalized(),
+            a.curvature + (b.curvature - a.curvature) * t,
+            a.bank + (b.bank - a.bank) * t,
+        )
+    }
+
+    /** World position of a point at distance [s], lateral offset [d] (meters, + = right), height [h] above surface. */
+    fun pointAt(s: Float, d: Float, h: Float = 0f): Vec3 {
+        val smp = sampleAt(s)
+        return smp.pos + smp.right * d + smp.up * h
+    }
+
+    /** Signed forward distance from a to b along the loop in (-L/2, L/2]. */
+    fun delta(a: Float, b: Float): Float {
+        var d = wrap(b) - wrap(a)
+        if (d > length / 2) d -= length
+        if (d <= -length / 2) d += length
+        return d
+    }
+
+    /** Max curvature magnitude in a window ahead of [s], used by AI braking. */
+    fun upcomingCurvature(s: Float, lookahead: Float): Float {
+        var m = 0f
+        var x = 0f
+        while (x <= lookahead) {
+            m = max(m, abs(sampleAt(s + x).curvature))
+            x += 4f
+        }
+        return m
+    }
+
+    companion object {
+        /** Original layout (meters): start straight, climbing sweeper, S-bends, hairpin, fast descent. */
+        val DEFAULT_LAYOUT = listOf(
+            Vec3(0f, 0f, 0f),
+            Vec3(0f, 0f, -70f),
+            Vec3(8f, 1.5f, -125f),
+            Vec3(45f, 5f, -160f),
+            Vec3(100f, 9f, -158f),
+            Vec3(140f, 12f, -120f),
+            Vec3(135f, 13f, -75f),
+            Vec3(100f, 10f, -55f),
+            Vec3(80f, 6f, -20f),
+            Vec3(105f, 4f, 15f),
+            Vec3(125f, 5f, 55f),
+            Vec3(100f, 8f, 95f),
+            Vec3(55f, 11f, 100f),
+            Vec3(35f, 9f, 70f),
+            Vec3(48f, 6f, 40f),
+            Vec3(30f, 3f, 20f),
+            Vec3(5f, 1f, 45f),
+        )
+
+        /** Centripetal Catmull-Rom through a closed list of points. */
+        fun sampleSpline(points: List<Vec3>, perSegment: Int): List<Vec3> {
+            val n = points.size
+            val out = ArrayList<Vec3>(n * perSegment)
+            for (i in 0 until n) {
+                val p0 = points[(i - 1 + n) % n]
+                val p1 = points[i]
+                val p2 = points[(i + 1) % n]
+                val p3 = points[(i + 2) % n]
+                val t0 = 0f
+                val t1 = t0 + sqrt((p1 - p0).length())
+                val t2 = t1 + sqrt((p2 - p1).length())
+                val t3 = t2 + sqrt((p3 - p2).length())
+                for (k in 0 until perSegment) {
+                    val t = t1 + (t2 - t1) * k / perSegment
+                    val a1 = p0 * ((t1 - t) / (t1 - t0)) + p1 * ((t - t0) / (t1 - t0))
+                    val a2 = p1 * ((t2 - t) / (t2 - t1)) + p2 * ((t - t1) / (t2 - t1))
+                    val a3 = p2 * ((t3 - t) / (t3 - t2)) + p3 * ((t - t2) / (t3 - t2))
+                    val b1 = a1 * ((t2 - t) / (t2 - t0)) + a2 * ((t - t0) / (t2 - t0))
+                    val b2 = a2 * ((t3 - t) / (t3 - t1)) + a3 * ((t - t1) / (t3 - t1))
+                    out += b1 * ((t2 - t) / (t2 - t1)) + b2 * ((t - t1) / (t2 - t1))
+                }
+            }
+            return out
+        }
+    }
+}

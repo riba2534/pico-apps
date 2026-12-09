@@ -1,0 +1,42 @@
+# Gradle / Kotlin / Android build artifacts
+.gradle/
+.kotlin/
+**/build/
+**/captures/
+**/*.apk
+**/*.aab
+**/*.ap_
+**/*.dex
+**/*.hprof
+
+# Local SDK & environment configuration (never commit machine paths)
+local.properties
+**/local.properties
+.pico-env.json
+**/.pico-env.json
+.env
+.env.*
+
+# IDE & editor files
+.idea/
+**/.idea/
+*.iml
+**/*.iml
+.vscode/
+*.swp
+*~
+
+# Release staging output
+dist/
+release-out/
+
+# Python / tool caches
+__pycache__/
+**/__pycache__/
+*.pyc
+.venv/
+
+# OS metadata
+.DS_Store
+**/.DS_Store
+Thumbs.db

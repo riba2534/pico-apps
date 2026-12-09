@@ -1,0 +1,176 @@
+[
+  {
+    "part": "bend",
+    "material": "cover",
+    "vertices": 504,
+    "indices": 1968
+  },
+  {
+    "part": "bend",
+    "material": "inner",
+    "vertices": 169,
+    "indices": 744
+  },
+  {
+    "part": "bend",
+    "material": "seal",
+    "vertices": 2200,
+    "indices": 11256
+  },
+  {
+    "part": "left",
+    "material": "ceramic",
+    "vertices": 624,
+    "indices": 2484
+  },
+  {
+    "part": "left",
+    "material": "cover",
+    "vertices": 1318,
+    "indices": 5070
+  },
+  {
+    "part": "left",
+    "material": "dark",
+    "vertices": 1748,
+    "indices": 5070
+  },
+  {
+    "part": "left",
+    "material": "inner",
+    "vertices": 90,
+    "indices": 288
+  },
+  {
+    "part": "left",
+    "material": "lens_inner",
+    "vertices": 202,
+    "indices": 1080
+  },
+  {
+    "part": "left",
+    "material": "outer",
+    "vertices": 166,
+    "indices": 534
+  },
+  {
+    "part": "left",
+    "material": "port",
+    "vertices": 5387,
+    "indices": 17502
+  },
+  {
+    "part": "left",
+    "material": "seal",
+    "vertices": 2052,
+    "indices": 9804
+  },
+  {
+    "part": "left",
+    "material": "sensor",
+    "vertices": 101,
+    "indices": 540
+  },
+  {
+    "part": "left",
+    "material": "titanium",
+    "vertices": 6104,
+    "indices": 26916
+  },
+  {
+    "part": "right",
+    "material": "button",
+    "vertices": 308,
+    "indices": 912
+  },
+  {
+    "part": "right",
+    "material": "ceramic",
+    "vertices": 3365,
+    "indices": 16563
+  },
+  {
+    "part": "right",
+    "material": "cover",
+    "vertices": 492,
+    "indices": 1944
+  },
+  {
+    "part": "right",
+    "material": "dark",
+    "vertices": 3193,
+    "indices": 8904
+  },
+  {
+    "part": "right",
+    "material": "flash",
+    "vertices": 554,
+    "indices": 1380
+  },
+  {
+    "part": "right",
+    "material": "inner",
+    "vertices": 145,
+    "indices": 606
+  },
+  {
+    "part": "right",
+    "material": "island",
+    "vertices": 336,
+    "indices": 1035
+  },
+  {
+    "part": "right",
+    "material": "lens",
+    "vertices": 324,
+    "indices": 432
+  },
+  {
+    "part": "right",
+    "material": "lens_inner",
+    "vertices": 1286,
+    "indices": 6900
+  },
+  {
+    "part": "right",
+    "material": "lens_rim",
+    "vertices": 864,
+    "indices": 4320
+  },
+  {
+    "part": "right",
+    "material": "logo",
+    "vertices": 338,
+    "indices": 996
+  },
+  {
+    "part": "right",
+    "material": "port",
+    "vertices": 976,
+    "indices": 5370
+  },
+  {
+    "part": "right",
+    "material": "seal",
+    "vertices": 2179,
+    "indices": 10344
+  },
+  {
+    "part": "right",
+    "material": "sensor",
+    "vertices": 213,
+    "indices": 1050
+  },
+  {
+    "part": "right",
+    "material": "titanium",
+    "vertices": 12098,
+    "indices": 54156
+  },
+  {
+    "part": "spine",
+    "material": "spine",
+    "vertices": 1352,
+    "indices": 7554
+  }
+]
