@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/PICO_OS-6.3%2B-00A8E8?style=for-the-badge" alt="PICO OS 6.3+" />
   <img src="https://img.shields.io/badge/Spatial_SDK-6.3.4-6366F1?style=for-the-badge" alt="Spatial SDK 6.3.4" />
   <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin 2.1" />
-  <a href="https://github.com/riba2534/pico-apps/stargazers"><img src="https://img.shields.io/github/stars/riba2534/pico-apps?style=for-the-badge&color=f5a623" alt="GitHub Stars" /></a>
+  <a href="https://github.com/riba2534/pico-apps"><img src="https://img.shields.io/github/stars/riba2534/pico-apps?style=for-the-badge&color=f5a623" alt="GitHub Stars" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0F766E?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
