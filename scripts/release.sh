@@ -13,6 +13,11 @@ V1_SIGNER=783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8
 
 die() { echo "Error: $*" >&2; exit 1; }
 
+require_value() {
+  [[ "$2" != -* && "$2" == *[![:space:]]* ]] ||
+    die "$1 needs a value, not an option. Prefix paths starting with '-' with ./"
+}
+
 app_slug() {
   case "$1" in
     AbyssalGarden) echo "abyssal-garden" ;;
@@ -30,7 +35,7 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/release.sh --games <vX.Y.Z> [options]  (five signed Release APKs)
-  scripts/release.sh --all <vX.Y.Z> [options]    (original six Debug APKs)
+  scripts/release.sh --all <vX.Y.Z> [options]    (legacy six Debug APKs, same version, local only)
   scripts/release.sh --app <AppName> <vX.Y.Z> [--release] [options]
 
 Apps:
@@ -43,18 +48,18 @@ Release signing:
 Options:
   --notes-file <path>   Markdown file for GitHub Release notes
   --out-dir <path>      New directory for packaged APKs (default: dist/<tag>)
-  --release             Build non-debuggable Release for an individual app
+  --release             Build Release for an individual app (required for --app --publish)
   --skip-build          Reuse local app-debug.apk (local Debug only)
   --skip-tests          Skip unit tests (local Debug only)
   --latest              Mark release as Latest (default for collections)
   --prerelease          Mark release as Pre-release
   --dry-run             Stage locally without publishing (default)
-  --publish             Create a new GitHub Release at the clean origin/main commit
+  --publish             Publish signed Release APKs only, from the clean origin/main commit
   -h, --help            Show this help message
 EOF
 }
 
-detect_env() {
+detect_jdk() {
   if [[ -z "${JAVA_HOME:-}" ]]; then
     local pico_jdk
     pico_jdk="$(find "$HOME/.pico/primer-cli/jdk" -maxdepth 3 -type d -path '*/jdk-21*/Contents/Home' 2>/dev/null | sort -r | head -n 1 || true)"
@@ -66,6 +71,13 @@ detect_env() {
     fi
   fi
 
+  if [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]]; then
+    die "JDK 21 not found. Set JAVA_HOME before running."
+  fi
+  export PATH="$JAVA_HOME/bin:$PATH"
+}
+
+detect_sdk() {
   if [[ -z "${ANDROID_HOME:-}" ]]; then
     if [[ -n "${ANDROID_SDK_ROOT:-}" ]]; then
       export ANDROID_HOME="$ANDROID_SDK_ROOT"
@@ -76,16 +88,11 @@ detect_env() {
     fi
   fi
 
-  if [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]]; then
-    echo "Error: JDK 21 not found. Set JAVA_HOME before running." >&2
-    exit 1
-  fi
   if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME" ]]; then
-    echo "Error: Android SDK not found. Set ANDROID_HOME before running." >&2
-    exit 1
+    die "Android SDK not found. Set ANDROID_HOME before running."
   fi
-  export PATH="$JAVA_HOME/bin:$PATH"
   TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+  [[ -x "$TOOLS/aapt" ]] || die "Install Android SDK Build Tools 35.0.0 to verify APK metadata"
 }
 
 sha256_file() {
@@ -112,6 +119,8 @@ check_apk() {
       die "$app: debuggable or test-only APK"
     fi
     "$TOOLS/zipalign" -c -P 16 4 "$apk"
+  elif [[ "$badging" != *application-debuggable* ]]; then
+    die "$app: expected a Debug APK"
   fi
 }
 
@@ -154,26 +163,30 @@ PRERELEASE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --all|--games)
-      [[ -z "$MODE" && $# -ge 2 ]] || die "Select one mode and version"
+      [[ -z "$MODE" ]] || die "Select one mode"
+      require_value "$1" "${2-}"
       MODE="${1#--}"
-      VERSION="${2:-}"
+      VERSION="$2"
       shift 2
       ;;
     --app)
-      [[ -z "$MODE" && $# -ge 3 ]] || die "Select one app and version"
+      [[ -z "$MODE" ]] || die "Select one mode"
+      require_value "--app name" "${2-}"
+      require_value "--app version" "${3-}"
       MODE="app"
-      TARGET_APP="${2:-}"
-      VERSION="${3:-}"
+      TARGET_APP="$2"
+      VERSION="$3"
       shift 3
       ;;
     --notes-file)
-      [[ -f "${2:-}" ]] || die "Missing notes file"
-      NOTES_FILE="${2:-}"
+      require_value "$1" "${2-}"
+      [[ -f "$2" ]] || die "Missing notes file"
+      NOTES_FILE="$2"
       shift 2
       ;;
     --out-dir)
-      [[ -n "${2:-}" ]] || die "Missing output directory"
-      OUT_DIR="${2:-}"
+      require_value "$1" "${2-}"
+      OUT_DIR="$2"
       shift 2
       ;;
     --release)
@@ -221,10 +234,10 @@ if [[ -z "$MODE" || -z "$VERSION" ]]; then
   exit 1
 fi
 
-if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-  echo "Error: version must follow semver starting with 'v' (e.g. v1.0.0), got: $VERSION" >&2
-  exit 1
-fi
+[[ "$VERSION" =~ ^v([1-9][0-9]{0,4}|0)\.([1-9][0-9]?|0)\.([1-9][0-9]?|0)(-[0-9A-Za-z.]+)?$ ]] ||
+  die "Expected vX.Y.Z with minor and patch in 0..99"
+VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+(( VERSION_CODE >= 10000 )) || die "Version predates the v1.0.0 baseline"
 
 APPS=()
 if [[ "$MODE" != "app" ]]; then
@@ -249,12 +262,11 @@ fi
 if (( PUBLISH && DRY_RUN )); then
   die "--publish conflicts with --dry-run"
 fi
-if [[ "$VARIANT" == release || "$PUBLISH" == 1 ]]; then
-  (( !SKIP_BUILD && !SKIP_TESTS )) || die "Cannot skip builds or tests for Release or publication"
-  [[ "$VERSION" =~ ^v([1-9][0-9]{0,4}|0)\.([1-9][0-9]?|0)\.([1-9][0-9]?|0)(-[0-9A-Za-z.]+)?$ ]] ||
-    die "Expected vX.Y.Z with minor and patch in 0..99"
-  VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
-  (( VERSION_CODE >= 10000 )) || die "Version predates the v1.0.0 baseline"
+if (( PUBLISH )) && [[ "$VARIANT" != release ]]; then
+  die "Debug is local only. Publish with --games or --app ... --release"
+fi
+if [[ "$VARIANT" == release ]]; then
+  (( !SKIP_BUILD && !SKIP_TESTS )) || die "Cannot skip builds or tests for Release"
 fi
 
 if [[ -z "$OUT_DIR" ]]; then
@@ -277,9 +289,10 @@ if (( PUBLISH )); then
   check_publish_target
 fi
 
-if (( !SKIP_BUILD )); then detect_env; fi
-if [[ "$VARIANT" == release || "$PUBLISH" == 1 ]]; then
-  for tool in apksigner aapt zipalign; do
+if (( !SKIP_BUILD )); then detect_jdk; fi
+detect_sdk
+if [[ "$VARIANT" == release ]]; then
+  for tool in apksigner zipalign; do
     [[ -x "$TOOLS/$tool" ]] || die "Install Android SDK Build Tools 35.0.0"
   done
 fi
@@ -323,18 +336,14 @@ for app in "${APPS[@]}"; do
     exit 1
   fi
 
+  check_apk "$apk_src" "$app"
   if [[ "$VARIANT" == release ]]; then
     grep -Fq '"outputFile": "app-release-unsigned.apk"' "$apk_dir/output-metadata.json" ||
       die "$app: unexpected Gradle release output"
-    check_apk "$apk_src" "$app"
     sign_apk "$apk_src" "$apk_dst"
     check_apk "$apk_dst" "$app"
   else
     cp "$apk_src" "$apk_dst"
-    if (( PUBLISH )); then
-      check_apk "$apk_dst" "$app"
-      "$TOOLS/apksigner" verify "$apk_dst"
-    fi
   fi
   ASSETS+=("$apk_dst")
   echo "    Staged: $(basename "$apk_dst") ($(du -h "$apk_dst" | awk '{print $1}'))"
@@ -342,7 +351,12 @@ done
 unset signing_password
 
 echo "==> Generating SHA256SUMS.txt ..."
-(cd "$OUT_DIR" && sha256_file ./*.apk | sed 's| \./| |' > SHA256SUMS.txt && sha256_file -c SHA256SUMS.txt)
+(
+  cd "$OUT_DIR"
+  sha256_file ./*.apk | sed 's| \./| |' > .SHA256SUMS.tmp
+  sha256_file -c .SHA256SUMS.tmp
+  mv .SHA256SUMS.tmp SHA256SUMS.txt
+)
 ASSETS+=("$OUT_DIR/SHA256SUMS.txt")
 cat "$OUT_DIR/SHA256SUMS.txt"
 

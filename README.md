@@ -168,7 +168,8 @@ pico-apps/
 │   ├── logos/                # 仓库与首版应用图标，过山车直接引用工程图标
 │   └── screenshots/          # 按应用归档的实机空间截屏
 ├── scripts/
-│   └── release.sh            # 本地测试、构建、签名与校验
+│   ├── release.sh            # 本地测试、构建、签名与校验
+│   └── test_release.py       # 隔离测试打包和发布流程
 ├── AbyssalGarden/            # 深海花园
 ├── CrimsonLoong/             # 赤龍
 ├── OilPaint3D/               # 立体油画世界
@@ -180,18 +181,22 @@ pico-apps/
 
 ### 版本发布规范与自动化脚本
 
-[打包脚本](scripts/release.sh)默认只在本机运行，`--dry-run` 显式指定本地演练。使用新的输出目录，默认路径为 `dist/<tag>/`，也可用 `--out-dir` 指定，已有目录不会被覆盖。
+[打包脚本](scripts/release.sh)默认只在本机运行，`--dry-run` 显式指定本地演练。使用新的输出目录，默认路径为 `dist/<tag>/`，也可用 `--out-dir` 指定，已有目录不会被覆盖。`--out-dir` 和 `--notes-file` 后必须提供路径。含空格的路径用引号括起，文件名以 `-` 开头时加 `./` 前缀。
 
 | 范围 | 标签 | 文件名 | 本地命令示例 |
 | --- | --- | --- | --- |
 | 五款游戏 Release | `v2.0.0` | `<AppName>-v2.0.0-release.apk` × 5 | `nice -n 10 ./scripts/release.sh --games v2.0.0 --dry-run` |
 | 单款游戏 Release | `star-drift-v2.0.0` | `StarDrift-v2.0.0-release.apk` | `nice -n 10 ./scripts/release.sh --app StarDrift v2.0.0 --release --dry-run` |
 
-`--games` 只包含「应用一览」中的五款全沉浸游戏。命令版本必须匹配各工程的 `versionName`，`versionCode` 按 `X × 10000 + Y × 100 + Z` 计算。脚本不改版本。旧选项 `--all` 对应首版六款的 Debug 打包范围，当前七个工程的版本并不统一。
+`--games` 只包含「应用一览」中的五款全沉浸游戏。命令版本必须匹配各工程的 `versionName`，`versionCode` 按 `X × 10000 + Y × 100 + Z` 计算。脚本不改版本。
+
+Debug 仅供本地打包。`--app` 省略 `--release` 时生成 Debug 包。旧选项 `--all` 仅适用于首版六款版本一致的检出，当前版本混用会中止，无法生成校验清单。即使使用 `--skip-build`，也需要 Android SDK Build Tools 35.0.0 的 `aapt` 读取实际 APK 并核对版本。
 
 签名者在仓库外保管首版密钥库，设置 `PICO_KEYSTORE` 和 `PICO_KEY_ALIAS`。脚本从标准输入读取一次口令，库和密钥使用相同口令。勿提交本地配置、口令或密钥库。脚本逐项运行正式版测试、Lint 和构建，核对包名、版本、启动入口、架构、调试及测试标记、ZIP 对齐和签名指纹，最后生成并复核 `SHA256SUMS.txt`。
 
-将 `--dry-run` 换成 `--publish` 才会创建标签及 [GitHub Release](https://github.com/riba2534/pico-apps/releases)。此时脚本在构建前和上传前检查工作区干净、当前提交与远端 `main` 一致且远端标签不存在。可用 `--notes-file` 指定发布说明。
+将表中命令的 `--dry-run` 换成 `--publish` 才会创建标签及 [GitHub Release](https://github.com/riba2534/pico-apps/releases)。单款发布必须保留 `--release`。此时脚本在构建前和上传前检查工作区干净、当前提交与远端 `main` 一致且远端标签不存在。可用 `--notes-file` 指定发布说明。
+
+构建中断后请使用新目录重试。若上传中断，先核对远端标签、发布草稿和附件。运行 `python3 scripts/test_release.py` 可用本地替身回归测试发布流程，无需连接 GitHub 或使用真实签名材料。
 
 ## 致谢、版权与免责声明
 
