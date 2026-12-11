@@ -22,7 +22,7 @@ import kotlin.random.Random
 
 /**
  * Synchronized spatial audio engine playing:
- * - Full 90-second bit-exact synthesized stereo erhu/dizi/guzheng/taiko/dragon soundtrack (`audio/crimson_score.m4a`)
+ * - Full 90-second procedurally composed stereo percussion, plucked strings and wind soundtrack (`audio/crimson_score.wav`)
  * - Zero-latency interactive dragon roars, celestial gong & synthesized thunderclap via SoundPool (6 streams, stereo-panned)
  *
  * Key hardening fixes:
@@ -88,7 +88,7 @@ class ScoreAudio(context: Context) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            appCtx.assets.openFd("audio/crimson_score.m4a").use { afd ->
+            appCtx.assets.openFd("audio/crimson_score.wav").use { afd ->
                 mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             }
             mp.isLooping = true

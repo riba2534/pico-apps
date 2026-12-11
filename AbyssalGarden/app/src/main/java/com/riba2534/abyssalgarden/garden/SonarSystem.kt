@@ -42,7 +42,6 @@ class SonarSystem(
         var mantaEchoEmitted: Boolean = false
         var leviathanEchoEmitted: Boolean = false
         var mantaHitMask: Int = 0
-        var jellyHitMask: Int = 0
 
         fun reset() {
             active = false
@@ -55,7 +54,6 @@ class SonarSystem(
             mantaEchoEmitted = false
             leviathanEchoEmitted = false
             mantaHitMask = 0
-            jellyHitMask = 0
         }
     }
 
@@ -66,6 +64,13 @@ class SonarSystem(
 
     private var leftCooldown = 0f
     private var rightCooldown = 0f
+    // Keep displaced waves audible until their last possible arrival. With
+    // 0.65s per hand and a 3.8s lifetime there are at most 12 in flight.
+    private val tails = Array(10) { WaveSlot() }
+    private val previousMantas = arrayOfNulls<Vec3>(MantaOrbit.SPECS.size)
+    private var previousWhale: Vec3? = null
+    private var previousBells = arrayOfNulls<Vec3>(38)
+    private var landmarks = worldMeta
     private var nextReplaceSlot = 0
     private var jellyfishClusters: Array<Vec3> = buildJellyfishClusters(worldMeta)
 
@@ -73,11 +78,25 @@ class SonarSystem(
     val jellyfishPositions: Array<Vec3> get() = jellyfishClusters
 
     fun configureWorldMeta(meta: WorldMeta) {
+        landmarks = meta
         jellyfishClusters = buildJellyfishClusters(meta)
+    }
+
+    fun updateBells(time: Float) {
+        for (i in jellyfishClusters.indices) {
+            val center = landmarks.bells.getOrNull(i) ?: break
+            val phase = landmarks.phases[i] * 6.2831853f
+            val bob = 0.26f*cos(time*1.65f+phase) + 0.45f*sin(time*0.42f+phase*1.7f)
+            jellyfishClusters[i] = center.copy(y = center.y + bob)
+        }
     }
 
     fun reset() {
         for (s in slots) s.reset()
+        for (s in tails) s.reset()
+        previousWhale = null
+        previousMantas.fill(null)
+        previousBells.fill(null)
         mantaExcitement.fill(0f)
         leviathanExcitement = 0f
         leftCooldown = 0f
@@ -100,6 +119,13 @@ class SonarSystem(
 
         val safeOrigin = originGarden.safeOr(Vec3(10f, -41.9f, 7f))
         val slotIdx = pickSlot()
+        if (slots[slotIdx].active) {
+            val free = tails.indexOfFirst { !it.active }
+            if (free < 0) return false
+            val reusable = tails[free]
+            tails[free] = slots[slotIdx]
+            slots[slotIdx] = reusable
+        }
         val slot = slots[slotIdx]
         slot.active = true
         slot.origin = safeOrigin
@@ -118,7 +144,6 @@ class SonarSystem(
         slot.mantaEchoEmitted = false
         slot.leviathanEchoEmitted = false
         slot.mantaHitMask = 0
-        slot.jellyHitMask = 0
 
         if (side == ControllerSide.LEFT) {
             leftCooldown = PER_HAND_COOLDOWN_SEC
@@ -137,6 +162,9 @@ class SonarSystem(
         mantaPositions: Array<Vec3>,
         outEchoes: MutableList<SonarEchoEvent>,
         leviathanPosition: Vec3? = null,
+        listener: Vec3? = null,
+        right: Vec3 = Vec3.RIGHT,
+        field: CollisionField? = null,
     ) {
         val dt = clamp(dtSec, 0.001f, 0.08f)
         outEchoes.clear()
@@ -152,7 +180,8 @@ class SonarSystem(
         leviathanExcitement *= exp(-dt / LEVIATHAN_EXCITE_TAU_SEC)
         if (leviathanExcitement < 0.002f) leviathanExcitement = 0f
 
-        for (slot in slots) {
+        for (w in 0 until slots.size + tails.size) {
+            val slot = if (w < slots.size) slots[w] else tails[w-slots.size]
             if (!slot.active) continue
             slot.prevRadius = slot.radius
             slot.ageSec += dt
@@ -170,10 +199,10 @@ class SonarSystem(
             // Check wavefront arrival at the living Abyssal Leviathan (cascading full-body bioluminescent response!)
             if (leviathanPosition != null && !slot.leviathanEchoEmitted) {
                 val dist = (leviathanPosition - slot.origin).length()
-                if (dist in 3.5f..LEVIATHAN_ECHO_RANGE_M && dist >= slot.prevRadius && dist <= slot.radius) {
+                if (crossed(slot, previousWhale, leviathanPosition, dist, LEVIATHAN_ECHO_RANGE_M, field)) {
                     slot.leviathanEchoEmitted = true
                     leviathanExcitement = 1f
-                    val pan = if (slot.sourceSide == ControllerSide.LEFT) -0.20f else 0.20f
+                    val pan = panOf(leviathanPosition, listener ?: slot.origin, right)
                     outEchoes.add(SonarEchoEvent(slot.sourceSide, SonarEchoKind.LEVIATHAN, dist, pan))
                 }
             }
@@ -184,12 +213,12 @@ class SonarSystem(
                 val bit = 1 shl i
                 if ((slot.mantaHitMask and bit) != 0) continue
                 val dist = (mantaPositions[i] - slot.origin).length()
-                if (dist in 2.5f..MANTA_ECHO_RANGE_M && dist >= slot.prevRadius && dist <= slot.radius) {
+                if (crossed(slot, previousMantas[i], mantaPositions[i], dist, MANTA_ECHO_RANGE_M, field)) {
                     slot.mantaHitMask = slot.mantaHitMask or bit
                     mantaExcitement[i] = 1f
                     if (!slot.mantaEchoEmitted) {
                         slot.mantaEchoEmitted = true
-                        val pan = if (slot.sourceSide == ControllerSide.LEFT) -0.35f else 0.35f
+                        val pan = panOf(mantaPositions[i], listener ?: slot.origin, right)
                         outEchoes.add(SonarEchoEvent(slot.sourceSide, SonarEchoKind.MANTA, dist, pan))
                     }
                 }
@@ -198,20 +227,28 @@ class SonarSystem(
             // Check wavefront arrival at nearby jellyfish clusters (up to 1 jellyfish echo per wave)
             if (!slot.jellyEchoEmitted) {
                 for (i in jellyfishClusters.indices) {
-                    if (i >= 30) break
-                    val bit = 1 shl i
-                    if ((slot.jellyHitMask and bit) != 0) continue
                     val dist = (jellyfishClusters[i] - slot.origin).length()
-                    if (dist in 2.5f..JELLY_ECHO_RANGE_M && dist >= slot.prevRadius && dist <= slot.radius) {
-                        slot.jellyHitMask = slot.jellyHitMask or bit
+                    if (crossed(slot, previousBells[i], jellyfishClusters[i], dist, JELLY_ECHO_RANGE_M, field)) {
                         slot.jellyEchoEmitted = true
-                        val pan = if (slot.sourceSide == ControllerSide.LEFT) -0.25f else 0.25f
+                        val pan = panOf(jellyfishClusters[i], listener ?: slot.origin, right)
                         outEchoes.add(SonarEchoEvent(slot.sourceSide, SonarEchoKind.JELLYFISH, dist, pan))
                         break
                     }
                 }
             }
         }
+        previousWhale = leviathanPosition
+        for (i in previousMantas.indices) previousMantas[i] = mantaPositions.getOrNull(i)
+        for (i in jellyfishClusters.indices) previousBells[i] = jellyfishClusters[i]
+    }
+
+    private fun crossed(
+        wave: WaveSlot, previous: Vec3?, target: Vec3, distance: Float,
+        range: Float, field: CollisionField?,
+    ): Boolean {
+        if (distance > range || distance > wave.radius) return false
+        if (wave.prevRadius > INITIAL_RADIUS && (previous?.minus(wave.origin)?.length() ?: distance) < wave.prevRadius) return false
+        return field == null || field.clearLine(wave.origin, target)
     }
 
     private fun pickSlot(): Int {
@@ -235,8 +272,14 @@ class SonarSystem(
         const val MANTA_ECHO_RANGE_M = 38f
         const val LEVIATHAN_ECHO_RANGE_M = 60f
 
+        fun panOf(source: Vec3, listener: Vec3, right: Vec3): Float {
+            val delta = source - listener
+            return ((delta dot right) / delta.length().coerceAtLeast(0.1f)).coerceIn(-0.8f, 0.8f)
+        }
+
         /** Exact 23 hero jellyfish landmark positions matching `tools/gen_abyssal.cpp`. */
         fun buildJellyfishClusters(meta: WorldMeta): Array<Vec3> {
+            if (meta.bells.isNotEmpty()) return meta.bells.copyOf()
             val vps = Viewpoints.buildAll(meta)
             val list = ArrayList<Vec3>(23)
             fun addVpOffset(vpIdx: Int, fwd: Float, right: Float, upAboveVp: Float) {

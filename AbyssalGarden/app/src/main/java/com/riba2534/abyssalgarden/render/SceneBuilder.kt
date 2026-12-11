@@ -19,6 +19,9 @@ import com.riba2534.abyssalgarden.garden.Vec3
 import com.riba2534.abyssalgarden.garden.Viewpoints
 import com.riba2534.abyssalgarden.garden.WorldMeta
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.Closeable
@@ -28,7 +31,6 @@ data class SceneLoadProgress(
     val fraction: Float,
 )
 
-/** Live handle to all spawned Abyssal Garden ECS entities, materials, and world metadata. */
 class AbyssalSceneHandle(
     val skyRoot: Entity,
     val worldRoot: Entity,
@@ -44,6 +46,7 @@ class AbyssalSceneHandle(
     val sonarShells: List<Entity>,
     val highDetailOnlyEntities: List<Entity>,
     val mediumAndHighEntities: List<Entity>,
+    val visibility: ReefVisibility,
     val totalEntities: Int,
     val totalVertices: Int,
     val totalTriangles: Int,
@@ -51,6 +54,7 @@ class AbyssalSceneHandle(
 ) : Closeable {
 
     fun applyDetailTier(tier: DetailTier) {
+        visibility.applyDetailTier(tier)
         val showMedium = tier != DetailTier.LOW
         val showHigh = tier == DetailTier.HIGH
         for (e in mediumAndHighEntities) {
@@ -97,12 +101,16 @@ object SceneBuilder {
         val (worldMeta, collisionField) = withContext(Dispatchers.Default) {
             val metaBytes = BinaryMeshLoader.readAssetBytes(context, "abyssal/world_meta.bin")
             val sdfBytes = BinaryMeshLoader.readAssetBytes(context, "abyssal/sdf_collision.bin")
-            WorldMeta.fromBytes(metaBytes) to CollisionField.fromBytes(sdfBytes)
+            WorldMeta.fromBytes(metaBytes) to CollisionField.fromBytes(
+                sdfBytes, BinaryMeshLoader.readAssetBytes(context, "abyssal/obstacles.bin"),
+            )
         }
         yield()
 
-        // 2. Load compiled ShaderGraph bundle & 3 linear high-res textures on Main thread
+        val metaLoaded = SystemClock.elapsedRealtime()
+        // 2. Load compiled ShaderGraph bundle & four linear textures on Main thread
         val materials = AbyssalMaterials.load()
+        val materialsLoaded = SystemClock.elapsedRealtime()
         yield()
 
         onProgress(SceneLoadProgress("Sculpting abyssal canyons…", 0.22f))
@@ -158,43 +166,78 @@ object SceneBuilder {
         val mediumAndHigh = mutableListOf<Entity>()
         val highOnly = mutableListOf<Entity>()
 
-        for ((idx, entry) in entries.withIndex()) {
-            val frac = 0.22f + 0.64f * (idx.toFloat() / entries.size)
-            val label = when {
-                idx < 11 -> "Sculpting abyssal canyons…"
-                idx < 21 -> "Growing glowing corals, micro-reefs & vents…"
-                idx < 24 -> "Weaving swaying kelp, sea fans & anemones…"
-                idx < 27 -> "Awakening jellyfish & fish schools…"
-                else -> "Letting the light in…"
+        val cells = mutableListOf<ReefCell>()
+        val entryEye = Viewpoints.buildAll(worldMeta).first().position
+        var deferred = 0
+        var deferredTriangles = 0
+        // A bounded pipeline keeps disk reads on a single worker while the
+        // main thread uploads the previous batch. Backpressure caps RAM.
+        coroutineScope {
+            val decoded = Channel<List<AbymPayload>>(capacity = 3)
+            launch(Dispatchers.Default) {
+                for (entry in entries) {
+                    val raw = BinaryMeshLoader.readAssetBytes(context, "abyssal/${entry.assetName}")
+                    decoded.send(BinaryMeshLoader.records(entry.entityName, raw))
+                }
+                decoded.close()
             }
-            onProgress(SceneLoadProgress(label, frac))
-
-            val payload = withContext(Dispatchers.Default) {
-                val raw = BinaryMeshLoader.readAssetBytes(context, "abyssal/${entry.assetName}")
-                BinaryMeshLoader.decode(entry.entityName, raw)
+            for ((idx, entry) in entries.withIndex()) {
+                val parts = decoded.receive()
+                val range = when (entry.assetName) {
+                    "jellyfish.bin", "jellyfish_bg.bin" -> 125f
+                    "god_rays.bin" -> 128f
+                    "fish_schools.bin" -> 124f
+                    "reef_micro_core.bin", "reef_micro_extra.bin" -> 86f
+                    else -> if (entry.assetName.startsWith("terrain_")) 230f else 132f
+                }
+                onProgress(SceneLoadProgress("正在构建深海生态", 0.22f + 0.64f * idx / entries.size))
+                for ((i, part) in parts.withIndex()) {
+                    if (part.distant) continue
+                    if (parts.size > 1) {
+                        val far = parts.getOrNull(i+1)?.takeIf { it.distant }
+                        val cell = ReefCell(part, far, entry.tierTag, range, entryEye) { payload, visible ->
+                            val mesh = BinaryMeshLoader.uploadToGpu(payload).mesh
+                            val entity = ModelEntity(mesh, entry.material).apply {
+                                setName(payload.name)
+                                if (!visible) enabled = false
+                            }
+                            entry.parent.addChild(entity)
+                            CellDisplay { entity.enabled = it }
+                        }
+                        cells.add(cell)
+                        totalVerts += part.vertexCount + (far?.vertexCount ?: 0)
+                        totalTris += (part.indexCount + (far?.indexCount ?: 0))/3
+                        if (far != null && cell.deferredTriangles == 0) entityCount++
+                        if (cell.deferredTriangles != 0) {
+                            deferred++
+                            deferredTriangles += cell.deferredTriangles
+                        }
+                        entityCount++
+                        if (entityCount % 24 == 0) yield()
+                        continue
+                    }
+                    val uploaded = BinaryMeshLoader.uploadToGpu(part)
+                    totalVerts += uploaded.vertexCount
+                    totalTris += uploaded.triangleCount
+                    val entity = ModelEntity(uploaded.mesh, entry.material).apply { setName(part.name) }
+                    if (entry.pos != Vec3.ZERO || entry.rot != Quat.IDENTITY) {
+                        val q = entry.rot.normalized()
+                        entity.components[TransformComponent::class.java]?.apply {
+                            setPosition(Vector3(entry.pos.x, entry.pos.y, entry.pos.z))
+                            setQuaternion(SQuat(q.x, q.y, q.z, q.w))
+                        }
+                    }
+                    entry.parent.addChild(entity)
+                    entityCount++
+                    when {
+                        entry.tierTag == 1 -> mediumAndHigh += entity
+                        entry.tierTag == 2 -> highOnly += entity
+                    }
+                    if (entityCount % 24 == 0) yield()
+                }
             }
-            val uploaded = BinaryMeshLoader.uploadToGpu(payload)
-            totalVerts += uploaded.vertexCount
-            totalTris += uploaded.triangleCount
-
-            val entity = ModelEntity(uploaded.mesh, entry.material).apply {
-                setName(entry.entityName)
-            }
-            val q = entry.rot.normalized()
-            entity.components[TransformComponent::class.java]?.apply {
-                setPosition(Vector3(entry.pos.x, entry.pos.y, entry.pos.z))
-                setQuaternion(SQuat(q.x, q.y, q.z, q.w))
-                setScaleVector(Vector3(1f, 1f, 1f))
-            }
-            entry.parent.addChild(entity)
-            entityCount++
-
-            if (entry.tierTag == 1) mediumAndHigh += entity
-            if (entry.tierTag == 2) highOnly += entity
-            yield()
         }
 
-        // 4. Upload shared Manta Ray mesh once, mount 6 independently orbiting gliding mantas
         onProgress(SceneLoadProgress("Awakening manta rays…", 0.89f))
         val mantaPayload = withContext(Dispatchers.Default) {
             val raw = BinaryMeshLoader.readAssetBytes(context, "abyssal/manta.bin")
@@ -312,10 +355,12 @@ object SceneBuilder {
         yield()
 
         val elapsed = SystemClock.elapsedRealtime() - t0
+        Log.i(TAG, "StartupMs metadata=${metaLoaded-t0} materials=${materialsLoaded-metaLoaded} " +
+            "meshes=${elapsed-(materialsLoaded-t0)} deferred=$deferred deferredTris=$deferredTriangles")
         onProgress(SceneLoadProgress("Abyssal Garden ready", 1f))
         Log.i(
             TAG,
-            "Scene built in ${elapsed}ms: entities=$entityCount verts=$totalVerts tris=$totalTris whaleGroundY=${worldMeta.whaleGroundY}",
+            "Scene built in ${elapsed}ms: initialEntities=$entityCount allVerts=$totalVerts allTris=$totalTris whaleGroundY=${worldMeta.whaleGroundY}",
         )
 
         return AbyssalSceneHandle(
@@ -333,7 +378,8 @@ object SceneBuilder {
             sonarShells = sonarShells,
             highDetailOnlyEntities = highOnly,
             mediumAndHighEntities = mediumAndHigh,
-            totalEntities = entityCount,
+            visibility = ReefVisibility(cells, entryEye),
+            totalEntities = entityCount + deferred,
             totalVertices = totalVerts,
             totalTriangles = totalTris,
             loadTimeMs = elapsed,

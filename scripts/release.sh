@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, verify, package and publish PICO Space Pro app APKs to GitHub Releases.
-#
-# Usage:
-#   ./scripts/release.sh --all v1.0.0 [--notes-file path/to/notes.md] [--dry-run] [--skip-tests]
-#   ./scripts/release.sh --app AbyssalGarden v1.1.0 [--notes-file path/to/notes.md] [--latest] [--dry-run]
-#
-# Environment variables (optional, auto-detected if unset):
-#   JAVA_HOME     Path to JDK 21 (auto-detects portable JDK installed by pico-cli)
-#   ANDROID_HOME  Path to Android SDK (defaults to ~/Library/Android/sdk or ~/Android/Sdk)
-#   GH_REPO       GitHub repo slug (defaults to current git origin)
+# Build locally by default. GitHub publication always requires --publish.
+set +x
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_APPS=("AbyssalGarden" "CrimsonLoong" "OilPaint3D" "IPhoneDuo" "StarDrift" "HelloPico")
+GAMES=("AbyssalGarden" "CrimsonLoong" "OilPaint3D" "StarDrift" "SkyCoaster")
+# Public signer fingerprint from the six v1.0.0 APKs (Android Debug, sideload only).
+V1_SIGNER=783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8
+
+die() { echo "Error: $*" >&2; exit 1; }
 
 app_slug() {
   case "$1" in
@@ -22,6 +20,7 @@ app_slug() {
     OilPaint3D)    echo "oil-paint-3d" ;;
     IPhoneDuo)     echo "iphone-duo" ;;
     StarDrift)     echo "star-drift" ;;
+    SkyCoaster)    echo "sky-coaster" ;;
     HelloPico)     echo "hello-pico" ;;
     *) echo "Unknown app: $1" >&2; return 1 ;;
   esac
@@ -30,20 +29,27 @@ app_slug() {
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/release.sh --all <vX.Y.Z> [options]
-  scripts/release.sh --app <AppName> <vX.Y.Z> [options]
+  scripts/release.sh --games <vX.Y.Z> [options]  (five signed Release APKs)
+  scripts/release.sh --all <vX.Y.Z> [options]    (original six Debug APKs)
+  scripts/release.sh --app <AppName> <vX.Y.Z> [--release] [options]
 
 Apps:
-  AbyssalGarden | CrimsonLoong | OilPaint3D | IPhoneDuo | StarDrift | HelloPico
+  AbyssalGarden | CrimsonLoong | OilPaint3D | StarDrift | SkyCoaster | IPhoneDuo | HelloPico
+
+Release signing:
+  Set PICO_KEYSTORE and PICO_KEY_ALIAS for the existing v1.0.0 sideload identity.
+  Supply its password once on stdin. No keystore is generated or modified.
 
 Options:
   --notes-file <path>   Markdown file for GitHub Release notes
-  --out-dir <path>      Staging directory for packaged APKs (default: dist/<tag>)
-  --skip-build          Reuse existing app/build/outputs/apk/debug/app-debug.apk
-  --skip-tests          Skip :app:testDebugUnitTest during build
-  --latest              Mark release as Latest (default for --all, opt-in for --app)
+  --out-dir <path>      New directory for packaged APKs (default: dist/<tag>)
+  --release             Build non-debuggable Release for an individual app
+  --skip-build          Reuse local app-debug.apk (local Debug only)
+  --skip-tests          Skip unit tests (local Debug only)
+  --latest              Mark release as Latest (default for collections)
   --prerelease          Mark release as Pre-release
-  --dry-run             Build, verify and stage artifacts locally without publishing to GitHub
+  --dry-run             Stage locally without publishing (default)
+  --publish             Create a new GitHub Release at the clean origin/main commit
   -h, --help            Show this help message
 EOF
 }
@@ -51,11 +57,12 @@ EOF
 detect_env() {
   if [[ -z "${JAVA_HOME:-}" ]]; then
     local pico_jdk
-    pico_jdk="$(find "$HOME/.pico/primer-cli/jdk" -maxdepth 3 -type d -name "Home" 2>/dev/null | sort -r | head -n 1 || true)"
+    pico_jdk="$(find "$HOME/.pico/primer-cli/jdk" -maxdepth 3 -type d -path '*/jdk-21*/Contents/Home' 2>/dev/null | sort -r | head -n 1 || true)"
     if [[ -n "$pico_jdk" ]]; then
       export JAVA_HOME="$pico_jdk"
     elif [[ -x /usr/libexec/java_home ]]; then
-      export JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"
+      JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"
+      export JAVA_HOME
     fi
   fi
 
@@ -77,6 +84,8 @@ detect_env() {
     echo "Error: Android SDK not found. Set ANDROID_HOME before running." >&2
     exit 1
   fi
+  export PATH="$JAVA_HOME/bin:$PATH"
+  TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 }
 
 sha256_file() {
@@ -87,6 +96,48 @@ sha256_file() {
   fi
 }
 
+# Check the compiled manifest itself. The file name and Gradle DSL are insufficient.
+check_apk() {
+  local apk="$1" app="$2" package badging manifest
+  package="com.riba2534.$(echo "$app" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  badging="$("$TOOLS/aapt" dump badging "$apk")"
+  [[ "$badging" == "package: name='$package' versionCode='$VERSION_CODE' versionName='${VERSION#v}' "* ]] ||
+    die "$app: package or version mismatch (expected $package $VERSION/$VERSION_CODE)"
+  [[ "$badging" == *"native-code: 'arm64-v8a'"* && "$badging" == *"launchable-activity: name="* ]] ||
+    die "$app: missing arm64-v8a or launch activity"
+  if [[ "$VARIANT" == release ]]; then
+    manifest="$("$TOOLS/aapt" dump xmltree "$apk" AndroidManifest.xml)"
+    if [[ "$badging" == *application-debuggable* ]] ||
+       grep -E 'android:(debuggable|testOnly)\(' <<<"$manifest" | grep -Evq '=\(type 0x12\)0x0$'; then
+      die "$app: debuggable or test-only APK"
+    fi
+    "$TOOLS/zipalign" -c -P 16 4 "$apk"
+  fi
+}
+
+sign_apk() {
+  local src="$1" dst="$2" signature
+  printf '%s\n' "$signing_password" | "$TOOLS/apksigner" sign \
+    --ks "$PICO_KEYSTORE" --ks-key-alias "$PICO_KEY_ALIAS" --ks-pass stdin \
+    --v4-signing-enabled false --out "$dst" "$src"
+  signature="$("$TOOLS/apksigner" verify --verbose --print-certs "$dst")"
+  if ! grep -Fxq 'Number of signers: 1' <<<"$signature" ||
+     ! grep -Fxq "Signer #1 certificate SHA-256 digest: $V1_SIGNER" <<<"$signature"; then
+    die "Unexpected signer for $dst"
+  fi
+  echo "    Verified v1.0.0 sideload signer (Android Debug): $V1_SIGNER"
+}
+
+check_publish_target() {
+  local changes refs
+  changes="$(git -C "$ROOT_DIR" status --porcelain)"
+  [[ -z "$changes" && "$(git -C "$ROOT_DIR" rev-parse HEAD)" == "$COMMIT_SHA" ]] ||
+    die "Publishing requires an unchanged, clean checkout"
+  refs="$(git -C "$ROOT_DIR" ls-remote origin refs/heads/main "refs/tags/$TAG")"
+  [[ "$refs" == "$COMMIT_SHA"$'\t'refs/heads/main ]] ||
+    die "HEAD must match origin/main and remote tag $TAG must not exist"
+}
+
 MODE=""
 TARGET_APP=""
 VERSION=""
@@ -95,29 +146,43 @@ OUT_DIR=""
 SKIP_BUILD=0
 SKIP_TESTS=0
 DRY_RUN=0
+PUBLISH=0
+VARIANT=debug
 MARK_LATEST=""
 PRERELEASE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --all)
-      MODE="all"
+    --all|--games)
+      [[ -z "$MODE" && $# -ge 2 ]] || die "Select one mode and version"
+      MODE="${1#--}"
       VERSION="${2:-}"
       shift 2
       ;;
     --app)
+      [[ -z "$MODE" && $# -ge 3 ]] || die "Select one app and version"
       MODE="app"
       TARGET_APP="${2:-}"
       VERSION="${3:-}"
       shift 3
       ;;
     --notes-file)
+      [[ -f "${2:-}" ]] || die "Missing notes file"
       NOTES_FILE="${2:-}"
       shift 2
       ;;
     --out-dir)
+      [[ -n "${2:-}" ]] || die "Missing output directory"
       OUT_DIR="${2:-}"
       shift 2
+      ;;
+    --release)
+      VARIANT=release
+      shift
+      ;;
+    --publish)
+      PUBLISH=1
+      shift
       ;;
     --skip-build)
       SKIP_BUILD=1
@@ -162,8 +227,14 @@ if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
 fi
 
 APPS=()
-if [[ "$MODE" == "all" ]]; then
-  APPS=("${ALL_APPS[@]}")
+if [[ "$MODE" != "app" ]]; then
+  if [[ "$MODE" == games ]]; then
+    APPS=("${GAMES[@]}")
+    VARIANT=release
+  else
+    [[ "$VARIANT" == debug ]] || die "Use --games or --app for Release builds"
+    APPS=("${ALL_APPS[@]}")
+  fi
   TAG="$VERSION"
   TITLE="pico-apps $VERSION"
   [[ -z "$MARK_LATEST" ]] && MARK_LATEST="true"
@@ -175,70 +246,115 @@ else
   [[ -z "$MARK_LATEST" ]] && MARK_LATEST="false"
 fi
 
+if (( PUBLISH && DRY_RUN )); then
+  die "--publish conflicts with --dry-run"
+fi
+if [[ "$VARIANT" == release || "$PUBLISH" == 1 ]]; then
+  (( !SKIP_BUILD && !SKIP_TESTS )) || die "Cannot skip builds or tests for Release or publication"
+  [[ "$VERSION" =~ ^v([1-9][0-9]{0,4}|0)\.([1-9][0-9]?|0)\.([1-9][0-9]?|0)(-[0-9A-Za-z.]+)?$ ]] ||
+    die "Expected vX.Y.Z with minor and patch in 0..99"
+  VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+  (( VERSION_CODE >= 10000 )) || die "Version predates the v1.0.0 baseline"
+fi
+
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="$ROOT_DIR/dist/$TAG"
 fi
+[[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
+[[ ! -e "$OUT_DIR" && ! -L "$OUT_DIR" ]] || die "Output already exists: $OUT_DIR"
+for app in "${APPS[@]}"; do
+  [[ -x "$ROOT_DIR/$app/gradlew" ]] || die "Missing Gradle project: $app"
+done
 
-if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  detect_env
-  echo "==> JAVA_HOME=$JAVA_HOME"
-  echo "==> ANDROID_HOME=$ANDROID_HOME"
+if (( PUBLISH )); then
+  command -v gh >/dev/null || die "gh CLI is required to publish"
+  origin="$(git -C "$ROOT_DIR" remote get-url origin)"
+  [[ "${origin%.git}" =~ ^(https://github\.com/|git@github\.com:)([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)$ ]] ||
+    die "Expected a GitHub origin"
+  REPO="${BASH_REMATCH[2]}"
+  [[ "${GH_REPO:-$REPO}" == "$REPO" ]] || die "GH_REPO must match origin"
+  COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+  check_publish_target
 fi
 
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
+if (( !SKIP_BUILD )); then detect_env; fi
+if [[ "$VARIANT" == release || "$PUBLISH" == 1 ]]; then
+  for tool in apksigner aapt zipalign; do
+    [[ -x "$TOOLS/$tool" ]] || die "Install Android SDK Build Tools 35.0.0"
+  done
+fi
+
+tasks=(":app:assembleDebug")
+apk_name="app-debug.apk"
+if [[ "$VARIANT" == release ]]; then
+  tasks=(":app:testReleaseUnitTest" ":app:lintRelease" ":app:assembleRelease")
+  apk_name="app-release-unsigned.apk"
+  [[ -f "${PICO_KEYSTORE:-}" && -n "${PICO_KEY_ALIAS:-}" ]] ||
+    die "Set PICO_KEYSTORE and PICO_KEY_ALIAS to the existing v1.0.0 keystore and alias"
+  # Read once, never pass a password in argv, Gradle properties or the environment.
+  unset signing_password
+  IFS= read -rs -p 'Sideload keystore password: ' signing_password || die "Missing password on stdin"
+  echo >&2
+  fingerprint="$(printf '%s\n' "$signing_password" |
+    keytool -exportcert -keystore "$PICO_KEYSTORE" -alias "$PICO_KEY_ALIAS" 2>/dev/null |
+    sha256_file | awk '{print $1}')" || die "Cannot read signing certificate"
+  [[ "$fingerprint" == "$V1_SIGNER" ]] || die "Signer does not match v1.0.0"
+elif (( !SKIP_TESTS )); then
+  tasks=(":app:testDebugUnitTest" ":app:assembleDebug")
+fi
+
+mkdir -p "$(dirname "$OUT_DIR")"
+mkdir "$OUT_DIR"
 
 ASSETS=()
 for app in "${APPS[@]}"; do
   app_dir="$ROOT_DIR/$app"
-  if [[ ! -d "$app_dir" ]]; then
-    echo "Error: app directory not found: $app_dir" >&2
-    exit 1
-  fi
+  apk_dir="$app_dir/app/build/outputs/apk/$VARIANT"
+  apk_src="$apk_dir/$apk_name"
+  apk_dst="$OUT_DIR/${app}-${VERSION}-$VARIANT.apk"
 
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    echo "==> Building $app ..."
-    tasks=(":app:assembleDebug")
-    if [[ "$SKIP_TESTS" -eq 0 ]]; then
-      tasks=(":app:testDebugUnitTest" ":app:assembleDebug")
-    fi
-    (cd "$app_dir" && ./gradlew "${tasks[@]}" --no-daemon)
+    echo "==> Building $app ($VARIANT) ..."
+    (cd "$app_dir" && ./gradlew "${tasks[@]}" --no-daemon --max-workers=2 </dev/null)
   fi
 
-  apk_src="$app_dir/app/build/outputs/apk/debug/app-debug.apk"
   if [[ ! -f "$apk_src" ]]; then
     echo "Error: built APK not found: $apk_src" >&2
     exit 1
   fi
 
-  apk_dst="$OUT_DIR/${app}-${VERSION}-debug.apk"
-  cp "$apk_src" "$apk_dst"
+  if [[ "$VARIANT" == release ]]; then
+    grep -Fq '"outputFile": "app-release-unsigned.apk"' "$apk_dir/output-metadata.json" ||
+      die "$app: unexpected Gradle release output"
+    check_apk "$apk_src" "$app"
+    sign_apk "$apk_src" "$apk_dst"
+    check_apk "$apk_dst" "$app"
+  else
+    cp "$apk_src" "$apk_dst"
+    if (( PUBLISH )); then
+      check_apk "$apk_dst" "$app"
+      "$TOOLS/apksigner" verify "$apk_dst"
+    fi
+  fi
   ASSETS+=("$apk_dst")
   echo "    Staged: $(basename "$apk_dst") ($(du -h "$apk_dst" | awk '{print $1}'))"
 done
+unset signing_password
 
 echo "==> Generating SHA256SUMS.txt ..."
-(cd "$OUT_DIR" && sha256_file ./*.apk | sed 's| \./| |' > SHA256SUMS.txt)
+(cd "$OUT_DIR" && sha256_file ./*.apk | sed 's| \./| |' > SHA256SUMS.txt && sha256_file -c SHA256SUMS.txt)
 ASSETS+=("$OUT_DIR/SHA256SUMS.txt")
 cat "$OUT_DIR/SHA256SUMS.txt"
 
-if [[ "$DRY_RUN" -eq 1 ]]; then
+if [[ "$PUBLISH" -eq 0 ]]; then
   echo "==> Dry run complete. Artifacts staged in: $OUT_DIR"
   exit 0
 fi
 
-if ! command -v gh >/dev/null 2>&1; then
-  echo "Error: gh CLI is required to publish GitHub Releases." >&2
-  exit 1
-fi
-
-COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+check_publish_target
 echo "==> Publishing GitHub Release $TAG (commit ${COMMIT_SHA:0:7}) ..."
 
-GH_ARGS=(release create "$TAG" "${ASSETS[@]}" --title "$TITLE" --target "$COMMIT_SHA")
-if [[ -n "${GH_REPO:-}" ]]; then
-  GH_ARGS+=(--repo "$GH_REPO")
-fi
+GH_ARGS=(release create "$TAG" "${ASSETS[@]}" --title "$TITLE" --target "$COMMIT_SHA" --repo "github.com/$REPO")
 if [[ -n "$NOTES_FILE" ]]; then
   GH_ARGS+=(--notes-file "$NOTES_FILE")
 else

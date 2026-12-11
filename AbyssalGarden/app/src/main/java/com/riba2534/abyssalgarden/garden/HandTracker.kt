@@ -27,6 +27,11 @@ class HandTracker {
         var pointingAtHud: Boolean = false
 
         private var hasInitialized = false
+        fun reproject(xf: WorldStageTransform) {
+            gardenTipPos = xf.stageToGardenPos(stageTipPos)
+            gardenForward = xf.stageToGardenDir(stageForward).normalized()
+        }
+
         private var lastValidAgeSec = Float.POSITIVE_INFINITY
         private var prevTipPos: Vec3 = Vec3.ZERO
 

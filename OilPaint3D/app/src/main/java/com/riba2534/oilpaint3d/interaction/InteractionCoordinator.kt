@@ -23,6 +23,10 @@ class InteractionCoordinator(
     private val buttonMachine = ButtonGestureStateMachine()
     private val feedback = HapticAndAudioQueue()
 
+    data class FrameSpace(val eye: Vec3, val head: Vec3, val yaw: Float)
+    var study = FireStudy()
+    var canvas: com.riba2534.oilpaint3d.oil.CanvasFrame? = null
+    private var needRelease = false
     var turnMode: TurnMode = TurnMode.SNAP_30
     var airBrushEnabled: Boolean = true
 
@@ -43,11 +47,12 @@ class InteractionCoordinator(
         stickProcessor.reset()
         buttonMachine.reset()
         panelGuard.reset()
-        brushBuffer.endStroke()
+        onRecenter()
         magicSim.resetTrackingVelocity()
     }
 
     fun onSceneChanged() {
+        onRecenter()
         stickProcessor.reset()
         buttonMachine.reset()
         brushBuffer.clear()
@@ -55,6 +60,9 @@ class InteractionCoordinator(
     }
 
     fun onRecenter() {
+        needRelease = true
+        study.interrupt()
+        brushBuffer.endStroke()
         magicSim.resetTrackingVelocity()
     }
 
@@ -72,6 +80,7 @@ class InteractionCoordinator(
         isFirstPerson: Boolean,
         panelPose: StagePanelPose,
         snapshot: DualControllerSnapshot,
+        move: ((MoveInput, Float) -> FrameSpace)? = null,
     ): InteractionFrameResult {
         val dt = clamp(sanitizeFinite(dtRaw), 0f, 0.05f)
         feedback.beginFrame(dt)
@@ -89,10 +98,11 @@ class InteractionCoordinator(
         prevAnyConnected = anyConn
 
         // Guard against stale action snapshots when controllers went to sleep / disconnected
-        val actionsFresh = snapshot.hasActionSignal &&
-            (anyConn || snapshot.actionAgeSec <= STALE_DISCONNECTED_ACTION_SEC)
-        val leftAct = if (actionsFresh) snapshot.leftAction else HandActionSnapshot()
-        val rightAct = if (actionsFresh) snapshot.rightAction else HandActionSnapshot()
+        val actionsFresh = snapshot.hasActionSignal && snapshot.actionAgeSec <= .40f
+        val leftAct = if (actionsFresh && snapshot.leftConnected) snapshot.leftAction else HandActionSnapshot()
+        val rightAct = if (actionsFresh && snapshot.rightConnected) snapshot.rightAction else HandActionSnapshot()
+        if (!actionsFresh || !snapshot.rightConnected) needRelease = true
+        else if (rightAct.triggerValue < .12f) needRelease = false
 
         val guard = panelGuard.evaluate(
             dtRaw = dt,
@@ -154,21 +164,53 @@ class InteractionCoordinator(
             }
         }
 
+        // Sprint strictly via Left/Right Grip (decoupled from triggers so triggers own painting/magic/UI clicks!)
+        val leftGrip = clamp(sanitizeFinite(leftAct.gripValue), 0f, 1f)
+        val rightGrip = clamp(sanitizeFinite(rightAct.gripValue), 0f, 1f)
+        val sprint = leftAct.gripPressed || rightAct.gripPressed ||
+            leftGrip >= GRIP_SPRINT_THRESHOLD || rightGrip >= GRIP_SPRINT_THRESHOLD
+
+        val moveInput = MoveInput(
+            moveX = stickOut.moveX,
+            moveY = stickOut.moveY,
+            turnX = stickOut.smoothTurnX,
+            stepBackDelta = stickOut.stepBackDelta,
+            sprint = sprint,
+            jumpPressed = btnEvents.jumpPressed,
+        )
+
+        val space = move?.invoke(moveInput, stickOut.snapTurnRad) ?: FrameSpace(eyePos, anchor, cameraYaw)
+        val valid = actionsFresh && snapshot.rightConnected && !guard.rightGuarded && !needRelease
+        val frame = canvas
+        val studioHand = if (frame != null && study.active) {
+            val rot = com.riba2534.oilpaint3d.oil.Quat.fromYaw(space.yaw - anchorYaw)
+            val origin = space.eye + rot.rotate(snapshot.rightPose.position - space.head)
+            val dir = rot.rotate(snapshot.rightPose.rotation.rotate(Vec3.FORWARD)).normalized()
+            val rev = study.savedRevision
+            val owns = study.input(scene, frame, origin, dir, rightAct.triggerValue, valid)
+            if (study.savedRevision != rev) {
+                feedback.emitDiscreteHaptic(HandSide.RIGHT, 88, 190, 42)
+            } else if (study.wet.isNotEmpty()) {
+                feedback.emitContinuousHaptic(HandSide.RIGHT, 42, 165, 18, .06f)
+            }
+            owns
+        } else false
+        val blockRight = guard.rightGuarded || studioHand || needRelease
         // Advance world-magic simulation (Aurora curtain ripples / lantern / snow swirl, Autumn breeze vortex)
         val magicFb = magicSim.step(
             dtRaw = dt,
             scene = scene,
-            eyePos = eyePos,
-            anchor = anchor,
+            eyePos = space.eye,
+            anchor = space.head,
             anchorYaw = anchorYaw,
-            cameraYaw = cameraYaw,
+            cameraYaw = space.yaw,
             isFirstPerson = isFirstPerson,
             leftPose = snapshot.leftPose,
             rightPose = snapshot.rightPose,
             leftTrigger = leftAct.triggerValue,
             rightTrigger = rightAct.triggerValue,
             leftGuarded = guard.leftGuarded,
-            rightGuarded = guard.rightGuarded,
+            rightGuarded = blockRight,
         )
 
         if (magicFb.auroraRippleFired) {
@@ -189,7 +231,7 @@ class InteractionCoordinator(
         }
 
         // Spatial impasto air-painting ribbon on Right Trigger (when not hovering/clicking HUD)
-        val rightTrigEff = if (guard.rightGuarded) 0f else clamp(sanitizeFinite(rightAct.triggerValue), 0f, 1f)
+        val rightTrigEff = if (blockRight) 0f else clamp(sanitizeFinite(rightAct.triggerValue), 0f, 1f)
         val leftTrigEff = if (guard.leftGuarded) 0f else clamp(sanitizeFinite(leftAct.triggerValue), 0f, 1f)
         val paintingNow = airBrushEnabled &&
             snapshot.rightConnected &&
@@ -201,7 +243,7 @@ class InteractionCoordinator(
                 tipPos = magicSim.rightTipWorld,
                 handRotWorld = magicSim.rightRotWorld,
                 handVelWorld = magicSim.rightVelWorld,
-                eyePos = eyePos,
+                eyePos = space.eye,
                 triggerValue = rightTrigEff,
             )
             if (emitted) {
@@ -214,21 +256,6 @@ class InteractionCoordinator(
             brushBuffer.endStroke()
         }
         brushBuffer.step(dt)
-
-        // Sprint strictly via Left/Right Grip (decoupled from triggers so triggers own painting/magic/UI clicks!)
-        val leftGrip = clamp(sanitizeFinite(leftAct.gripValue), 0f, 1f)
-        val rightGrip = clamp(sanitizeFinite(rightAct.gripValue), 0f, 1f)
-        val sprint = leftAct.gripPressed || rightAct.gripPressed ||
-            leftGrip >= GRIP_SPRINT_THRESHOLD || rightGrip >= GRIP_SPRINT_THRESHOLD
-
-        val moveInput = MoveInput(
-            moveX = stickOut.moveX,
-            moveY = stickOut.moveY,
-            turnX = stickOut.smoothTurnX,
-            stepBackDelta = stickOut.stepBackDelta,
-            sprint = sprint,
-            jumpPressed = btnEvents.jumpPressed,
-        )
 
         val wandMode = when {
             guard.rightHoveringHud || guard.leftHoveringHud -> WandVisualMode.HUD_HOVER

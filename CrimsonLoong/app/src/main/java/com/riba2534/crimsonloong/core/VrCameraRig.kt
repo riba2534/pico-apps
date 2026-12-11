@@ -60,6 +60,7 @@ class VrCameraRig {
     private var freeYawRad = 0f
 
     // Smoothed world flight velocity (m/s)
+    private var flightStep = Vec3.ZERO
     private var velX = 0f
     private var velY = 0f
     private var velZ = 0f
@@ -88,16 +89,22 @@ class VrCameraRig {
         viewpoint = vp
         freeOffset = Vec3.ZERO
         freeYawRad = 0f
-        velX = 0f; velY = 0f; velZ = 0f
-        lastFlightSpeedMps = 0f
+        haltFlight()
         if (snap) initialized = false
+    }
+
+    fun haltFlight() {
+        flightStep = Vec3.ZERO
+        velX = 0f
+        velY = 0f
+        velZ = 0f
+        lastFlightSpeedMps = 0f
     }
 
     fun recenter() {
         freeOffset = Vec3.ZERO
         freeYawRad = 0f
-        velX = 0f; velY = 0f; velZ = 0f
-        lastFlightSpeedMps = 0f
+        haltFlight()
     }
 
     /**
@@ -228,6 +235,7 @@ class VrCameraRig {
                 curWorldZ + stepVz * safeDt,
             ),
         )
+        flightStep = nextWorld - (curCamPos + freeOffset)
         freeOffset = nextWorld - curCamPos
         lastFlightSpeedMps = hypot(hypot(stepVx, stepVz), velY)
     }
@@ -261,12 +269,27 @@ class VrCameraRig {
             curYawRad = lerpAngle(curYawRad, targetYaw, alpha)
         }
 
-        // Enforce world safety bounds & keep freeOffset synced so clamping never creates a sink-hole
-        val finalPos = clampWorldPosition(curCamPos + freeOffset)
-        freeOffset = finalPos - curCamPos
-
         val viewerYaw = wrapAngle(curYawRad + freeYawRad)
         val finalWorldQuat = Quat.fromYaw(roomAnchorYaw + viewerYaw)
+        val stageEye = liveHmdPose?.takeIf { it.isTrackedPose() }?.position ?: hmdAnchor
+        val roomStep = finalWorldQuat.conjugate().rotate(stageEye - hmdAnchor)
+        var finalPos = clampWorldPosition(curCamPos + freeOffset)
+        // Only constrain intentional flight. Never cancel natural lean/crouch or push the
+        // camera along with a moving dragon. Permit backing out of an existing overlap.
+        if (flightStep.lengthSq() > 1e-8f) {
+            val previous = finalPos - flightStep + roomStep
+            val proposed = finalPos + roomStep
+            val bounded = clampWorldPosition(proposed)
+            val previousError = previous.distanceSqTo(clampWorldPosition(previous))
+            if (proposed.distanceSqTo(bounded) > previousError) {
+                finalPos = if (previousError < 1e-5f) bounded - roomStep else previous - roomStep
+            }
+            if (approachingHead(previous, finalPos + roomStep, redPose) ||
+                approachingHead(previous, finalPos + roomStep, whitePose)
+            ) finalPos = previous - roomStep
+        }
+        flightStep = Vec3.ZERO
+        freeOffset = finalPos - curCamPos
         val worldPos = hmdAnchor - finalWorldQuat.rotate(finalPos)
 
         val fwd = if (liveHmdPose != null && liveHmdPose.isTrackedPose()) {
@@ -282,13 +305,24 @@ class VrCameraRig {
         return WorldStageTransform(
             worldPos = worldPos,
             worldQuat = finalWorldQuat,
-            skyPos = hmdAnchor,
+            skyPos = stageEye,
             skyQuat = finalWorldQuat,
-            viewerWorldPos = finalPos,
+            viewerWorldPos = finalPos + roomStep,
             viewerYawRad = viewerYaw,
             viewerWorldForward = fwd,
             viewerWorldRight = right,
         )
+    }
+
+    private fun approachingHead(previous: Vec3, proposed: Vec3, pose: DragonPose): Boolean {
+        if (!pose.isVisible || pose.headScale < 0.1f) return false
+        val axis = pose.mouthPos - pose.headPos
+        fun distance(p: Vec3): Float {
+            val t = clamp((p - pose.headPos).dot(axis) / axis.lengthSq().coerceAtLeast(0.001f))
+            return p.distanceTo(pose.headPos + axis * t) - (3.4f - t) * pose.headScale * pose.scaleK
+        }
+        val clearance = distance(proposed)
+        return clearance < 0.8f && clearance < distance(previous)
     }
 
     private fun fallbackForward(): Vec3 {
@@ -352,11 +386,11 @@ class VrCameraRig {
                 }
                 val flatRight = Vec3(-flatFwd.z, 0f, flatFwd.x)
                 val roarPull = sm(0.15f, 0.75f, activePose.breath)
-                val distFwd = lerp(10.5f, 12.5f, roarPull)
-                val distSide = lerp(9.5f, 16.5f, roarPull)
+                val distFwd = lerp(11.5f, 12.5f, roarPull)
+                val distSide = lerp(10.7f, 16.5f, roarPull)
                 val cam = Vec3(
                     hp.x + flatFwd.x * distFwd + flatRight.x * distSide,
-                    (hp.y + lerp(-0.55f, 2.2f, roarPull)).coerceAtLeast(3.2f),
+                    (hp.y + lerp(-2.05f, 2.2f, roarPull)).coerceAtLeast(3.2f),
                     hp.z + flatFwd.z * distFwd + flatRight.z * distSide,
                 )
                 val look = Vec3(

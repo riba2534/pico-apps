@@ -34,6 +34,9 @@ class Track(
     val length: Float
     val boostPads: List<BoostPad>
     val gateDistances: List<Float>
+    val railOffset get() = halfWidth + 0.3f
+    val leftEdge: List<Vec3>
+    val rightEdge: List<Vec3>
     val minBound: Vec3
     val maxBound: Vec3
 
@@ -73,7 +76,11 @@ class Track(
         }
         samples = List(n) { i ->
             val f = fwd[i]
-            val bank = (curv[i] * 9f).coerceIn(-0.28f, 0.28f) // up to ~16 degrees, leaning into the turn
+            // Smooth the physical banking separately from steering curvature. A sharp transition
+            // twists the full road width and can otherwise put one axle through the chassis.
+            var bank = 0f
+            for (o in -12..12) bank += (curv[(i + o + n) % n] * 9f).coerceIn(-0.22f, 0.22f)
+            bank /= 25f
             val flatRight = (f cross Vec3.UP).normalized()
             val flatUp = (flatRight cross f).normalized()
             // bank: rotate the frame around forward so the surface tilts into the curve
@@ -82,6 +89,8 @@ class Track(
             val right = rot.rotate(flatRight).normalized()
             TrackSample(i * realStep, positions[i], f, right, up, curv[i], bank)
         }
+        leftEdge = samples.map { it.pos - it.right * halfWidth }
+        rightEdge = samples.map { it.pos + it.right * halfWidth }
         boostPads = listOf(
             BoostPad(length * 0.06f, 0f),
             BoostPad(length * 0.31f, -3.2f),
@@ -102,6 +111,53 @@ class Track(
     fun wrap(s: Float): Float {
         val r = s % length
         return if (r < 0) r + length else r
+    }
+
+    /** Same interpolation as sampleAt, without constructing a pose in physics or AI loops. */
+    fun curvatureAt(s: Float): Float {
+        val f = wrap(s) / samples[1].s
+        val index = f.toInt()
+        val a = samples[index % samples.size].curvature
+        return a + (samples[(index + 1) % samples.size].curvature - a) * (f - index)
+    }
+
+    /** Intersect the suspension axis with the actual triangulated road, including its bank. */
+    fun suspensionHeight(s: Float, p: Vec3, axis: Vec3): Float {
+        val n = samples.size
+        val mid = (s / samples[1].s).toInt()
+        for (offset in 0..12) {
+            val i = (mid + (if (offset % 2 == 0) offset / 2 else -(offset + 1) / 2) + n) % n
+            val j = (i + 1) % n
+            val h = triangleHeight(p, axis, leftEdge[i], leftEdge[j], rightEdge[j])
+            if (h.isFinite()) return h
+            val other = triangleHeight(p, axis, leftEdge[i], rightEdge[j], rightEdge[i])
+            if (other.isFinite()) return other
+        }
+        return 0f
+    }
+
+    private fun triangleHeight(p: Vec3, axis: Vec3, a: Vec3, b: Vec3, c: Vec3): Float {
+        val ux = b.x - a.x
+        val uy = b.y - a.y
+        val uz = b.z - a.z
+        val vx = c.x - a.x
+        val vy = c.y - a.y
+        val vz = c.z - a.z
+        val hx = axis.y * vz - axis.z * vy
+        val hy = axis.z * vx - axis.x * vz
+        val hz = axis.x * vy - axis.y * vx
+        val det = ux * hx + uy * hy + uz * hz
+        val dx = p.x - a.x
+        val dy = p.y - a.y
+        val dz = p.z - a.z
+        val u = (dx * hx + dy * hy + dz * hz) / det
+        if (u < -0.00001f || u > 1.00001f) return Float.NaN
+        val qx = dy * uz - dz * uy
+        val qy = dz * ux - dx * uz
+        val qz = dx * uy - dy * ux
+        val v = (axis.x * qx + axis.y * qy + axis.z * qz) / det
+        if (v < -0.00001f || u + v > 1.00001f) return Float.NaN
+        return (vx * qx + vy * qy + vz * qz) / det
     }
 
     /** Interpolated frame at distance [s] (wrapped). */
@@ -143,16 +199,19 @@ class Track(
         var m = 0f
         var x = 0f
         while (x <= lookahead) {
-            m = max(m, abs(sampleAt(s + x).curvature))
+            m = max(m, abs(curvatureAt(s + x)))
             x += 4f
         }
         return m
     }
 
     companion object {
+        const val ROUTE = "orbit-2"
+        const val RAIL_RADIUS = 0.11f
+
         /** Original layout (meters): start straight, climbing sweeper, S-bends, hairpin, fast descent. */
         val DEFAULT_LAYOUT = listOf(
-            Vec3(0f, 0f, 0f),
+            Vec3(0f, 0f, -27f),
             Vec3(0f, 0f, -70f),
             Vec3(8f, 1.5f, -125f),
             Vec3(45f, 5f, -160f),
@@ -167,8 +226,15 @@ class Track(
             Vec3(55f, 11f, 100f),
             Vec3(35f, 9f, 70f),
             Vec3(48f, 6f, 40f),
-            Vec3(30f, 3f, 20f),
-            Vec3(5f, 1f, 45f),
+            Vec3(42f, 4.5f, 25f),
+            Vec3(29f, 3f, 21f),
+            Vec3(17f, 2f, 28f),
+            Vec3(11f, 1.5f, 40f),
+            Vec3(0f, 1f, 49f),
+            Vec3(-13f, 0.6f, 45f),
+            Vec3(-16f, 0.4f, 33f),
+            Vec3(-8f, 0.2f, 22f),
+            Vec3(0f, 0.1f, 13f),
         )
 
         /** Centripetal Catmull-Rom through a closed list of points. */

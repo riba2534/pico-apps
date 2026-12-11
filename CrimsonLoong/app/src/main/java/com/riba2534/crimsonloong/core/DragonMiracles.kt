@@ -274,9 +274,17 @@ class DragonPearlState {
             }
         }
 
+        // Apply the guard after smoothing and during the return flight, so an interpolation
+        // between two safe endpoints cannot carry the pearl through either eye.
+        val offset = worldPos - viewerWorldPos
+        if (visible && offset.lengthSq() < EYE_CLEARANCE * EYE_CLEARANCE) {
+            val direction = offset.normalized(viewerWorldForward.normalized(WorldSpaceMapper.STAGE_FORWARD))
+            worldPos = viewerWorldPos + direction * EYE_CLEARANCE
+        }
+
         // Apparent-angular-size adaptive scale (14cm palm pearl -> up to 1.35m distant celestial pearl)
         val distToEye = worldPos.distanceTo(viewerWorldPos.safe())
-        val baseScale = clamp(0.14f + 0.055f * distToEye, 0.14f, 1.35f)
+        val baseScale = minOf(0.14f + 0.055f * distToEye, distToEye * 0.13f, 1.35f)
         scale = baseScale * (0.35f + 0.65f * alpha)
         spinAngle = (spinAngle + safeDt * (2.4f + spinBoost)) % TAU
 
@@ -369,6 +377,7 @@ class DragonPearlState {
     }
 
     companion object {
+        const val EYE_CLEARANCE = 0.62f
         const val MIN_PEARL_Y = 1.2f
         const val MIN_GAZE_DIST = 1.5f
         const val MAX_GAZE_DIST = 160.0f

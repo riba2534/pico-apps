@@ -29,4 +29,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OilPaint3D"
 
-include(":app")
+include(":app", ":baker")

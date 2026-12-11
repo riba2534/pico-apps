@@ -178,11 +178,10 @@ fun HomeStage() {
         initial = { content, attachments ->
             attachments.entity("loading")?.let { content.addEntity(it); CrimsonApp.loadingPanel = it }
 
-            val refs = WorldSceneBuilder.build(context.applicationContext) { progress, status ->
+            val refs = WorldSceneBuilder.build(context.applicationContext, { sky -> content.addEntity(sky) }) { progress, status ->
                 CrimsonApp.ui.loadProgress = progress
                 CrimsonApp.ui.loadStatus = status
             }
-            content.addEntity(refs.skyRoot)
             content.addEntity(refs.worldRoot)
             // Attach UI panels AFTER 3D world (matching proven SpatialView depth order)
             attachments.entity("controls")?.let { content.addEntity(it); CrimsonApp.controlPanel = it }
@@ -257,10 +256,16 @@ private fun LoadingOverlay(state: CrimsonUiState) {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "${(state.loadProgress * 100).toInt()}%  ·  全沉浸三维东方奇幻圣境",
+            text = "${(state.loadProgress * 100).toInt()}%  ·  选择开场机位与声音",
             color = GoldSoft,
             fontSize = 14.sp,
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (vp in listOf(VrViewpoint.VALLEY_PANORAMA, VrViewpoint.DRAGON_CLOSEUP)) {
+                ActionBtn(vp.label, active = state.viewpoint == vp) { CrimsonApp.selectViewpoint(vp, snap = true) }
+            }
+            ActionBtn(if (state.muted) "开声" else "静音", active = state.muted) { CrimsonApp.toggleMute() }
+        }
     }
 }
 
@@ -296,8 +301,13 @@ private fun SpatialControlPanel(state: CrimsonUiState) {
             ClockReadout(state, modifier = Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionBtn(if (state.playing) "暂停" else "播放", active = !state.playing) { CrimsonApp.togglePlay() }
-                ActionBtn("龙吟", active = true) { CrimsonApp.triggerDragonRoar() }
-                ActionBtn("引雷", active = false, accentFrost = true) { CrimsonApp.triggerThunder() }
+                if (state.trialActive) {
+                    ActionBtn("再试", active = true) { CrimsonApp.startTrial() }
+                    ActionBtn("自由观影", active = false, accentFrost = true) { CrimsonApp.exitTrial() }
+                } else {
+                    ActionBtn("龙吟", active = true) { CrimsonApp.triggerDragonRoar() }
+                    ActionBtn("引雷", active = false, accentFrost = true) { CrimsonApp.triggerThunder() }
+                }
                 ActionBtn(if (state.muted) "开声" else "静音", active = state.muted) { CrimsonApp.toggleMute() }
                 ActionBtn("居中", active = false) { CrimsonApp.recenter() }
                 ActionBtn("隐藏", active = false) { CrimsonApp.setPanelVisible(false) }
@@ -352,8 +362,9 @@ private fun SpatialControlPanel(state: CrimsonUiState) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("倍速", color = GoldSoft, fontSize = 12.sp)
-                for ((spd, lbl) in listOf(0.25f to "0.25x", 0.5f to "0.5x", 1.0f to "1.0x")) {
+                if (state.trialActive) Text("双龍御珠 · 1.0x", color = GoldSoft, fontSize = 13.sp)
+                else Text("倍速", color = GoldSoft, fontSize = 12.sp)
+                if (!state.trialActive) for ((spd, lbl) in listOf(0.25f to "0.25x", 0.5f to "0.5x", 1.0f to "1.0x")) {
                     ChipBtn(
                         text = lbl,
                         selected = kotlin.math.abs(state.playbackSpeed - spd) < 0.05f,
@@ -398,18 +409,23 @@ private fun SpatialControlPanel(state: CrimsonUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "左: 摇杆御风·握把疾行·扳机引雷·X章·Y板",
-                color = TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-            Text(
-                text = "右: 转向升降·握把御珠·扳机龙吟(蓄力)·A停·B位·按杆居中",
-                color = GoldSoft,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
+            if (state.trialActive) {
+                Text("握右握把托珠 · 右扳机蓄至四成 · 金环亮时松右扳机，同时扣左扳机 · 三拍中两次合璧", color = GoldSoft, fontSize = 12.sp)
+            } else {
+                ActionBtn("双龍御珠", active = true) { CrimsonApp.startTrial() }
+                Text(
+                    text = "左摇杆御风 · 握把疾行 · 扳机引雷 · X 章 · Y 板",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "右转向升降 · 握把托珠 · 扳机龙吟 · A 停 · B 位 · 按杆居中",
+                    color = GoldSoft,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -427,7 +443,7 @@ private fun ClockReadout(state: CrimsonUiState, modifier: Modifier = Modifier) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (state.toast.isNotEmpty()) state.toast else state.chapter.subtitle,
+            text = if (state.trialActive) state.trialText else if (state.toast.isNotEmpty()) state.toast else state.chapter.subtitle,
             color = GoldSoft,
             fontSize = 11.sp,
             maxLines = 1,
@@ -446,7 +462,7 @@ private fun FpsBadge(state: CrimsonUiState) {
             .padding(horizontal = 9.dp, vertical = 6.dp),
     ) {
         Text(
-            text = "${state.fps.toInt()} FPS",
+            text = "${state.fps.toInt()} 更新/秒",
             color = GoldSoft,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
@@ -518,7 +534,7 @@ private fun MiniRestorePill() {
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             modifier = Modifier.border(1.dp, GoldBorder, RoundedCornerShape(32.dp)),
         ) {
-            Text("展开控制 · Y", color = GoldPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(if (CrimsonApp.ui.trialActive) CrimsonApp.ui.trialText.substringBefore(" · 最佳") else "展开控制 · Y", color = GoldPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }

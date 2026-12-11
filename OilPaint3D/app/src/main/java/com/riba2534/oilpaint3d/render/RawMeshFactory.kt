@@ -43,6 +43,7 @@ object RawMeshFactory {
         val iCount = builder.indexCount
         require(vCount > 0 && iCount > 0) { "RawMesh '$name' cannot be empty (v=$vCount, i=$iCount)" }
 
+        val packed = if (builder.bakedVertices == null) builder.packedVertices() else null
         val center = builder.boundsCenter()
         val half = builder.boundsHalf(boundsPad)
 
@@ -93,11 +94,11 @@ object RawMeshFactory {
                 .build()
         }
 
-        return desc.use { d ->
+        val resource = desc.use { d ->
             RawMesh.create(d).use { raw ->
                 check(raw.isValid()) { "RawMesh.create failed for $name" }
                 check(raw.populateVertexBuffer(0) { buf ->
-                    writeVertices(buf, builder, vCount)
+                    builder.bakedVertices?.let { buf.put(it) } ?: buf.asFloatBuffer().put(packed!!, 0, vCount * 12)
                     true
                 }) { "populateVertexBuffer failed for $name" }
                 check(raw.populateIndicesBuffer { buf ->
@@ -107,40 +108,25 @@ object RawMeshFactory {
                 MeshResource.createWithRawMesh(raw, name)
             }
         }
+        if (dynamic) builder.streamVertices()
+        return resource
     }
+
+    var failures = 0L
+        private set
+    var dynamicBytes = 0L
+        private set
 
     fun updateDynamicVertices(mesh: MeshResource, builder: StrokeMeshBuilder): Boolean {
-        val vCount = builder.vertexCount
-        return mesh.updateRawMeshVertexBuffer(0) { buf ->
-            writeVertices(buf, builder, vCount)
+        val count = builder.vertexCount * 12
+        val packed = builder.packedVertices()
+        val ok = mesh.updateRawMeshVertexBuffer(0) { buf ->
+            buf.asFloatBuffer().put(packed, 0, count)
             true
         }
-    }
-
-    private fun writeVertices(buf: ByteBuffer, b: StrokeMeshBuilder, count: Int) {
-        val pos = b.pos
-        val nrm = b.nrm
-        val uv = b.uv
-        val col = b.col
-        var off = 0
-        for (i in 0 until count) {
-            val p3 = i * 3
-            val u2 = i * 2
-            val c4 = i * 4
-            buf.putFloat(off, pos[p3])
-            buf.putFloat(off + 4, pos[p3 + 1])
-            buf.putFloat(off + 8, pos[p3 + 2])
-            buf.putFloat(off + 12, nrm[p3])
-            buf.putFloat(off + 16, nrm[p3 + 1])
-            buf.putFloat(off + 20, nrm[p3 + 2])
-            buf.putFloat(off + 24, uv[u2])
-            buf.putFloat(off + 28, uv[u2 + 1])
-            buf.putFloat(off + 32, col[c4])
-            buf.putFloat(off + 36, col[c4 + 1])
-            buf.putFloat(off + 40, col[c4 + 2])
-            buf.putFloat(off + 44, col[c4 + 3])
-            off += VERTEX_STRIDE
-        }
+        if (ok) dynamicBytes += count * 4L
+        else if (++failures % 60L == 1L) android.util.Log.w("OilPaintPerf", "Mesh update failed count=$failures")
+        return ok
     }
 
     private fun writeIndices(buf: ByteBuffer, b: StrokeMeshBuilder, count: Int) {

@@ -54,6 +54,75 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     var maxZ = Float.NEGATIVE_INFINITY
         private set
 
+    // Static archives already use the SDK layout. Dynamic builders keep one scratch array.
+    var parts: List<StrokeMeshBuilder> = emptyList()
+        internal set
+    var bakedVertices: ByteArray? = null
+        private set
+    private var scratch = FloatArray(0)
+
+    // The SDK only uploads vertex data after creation. Freeze initial bounds
+    // and topology and write directly to the interleaved buffer on rewrites.
+    private var streamingCount = 0
+    internal fun streamVertices() {
+        check(vertexCount > 0 && bakedVertices == null)
+        packedVertices()
+        streamingCount = vertexCount
+    }
+
+    private object Transfer {
+        // Dense enough for sub-8-bit interpolation error even at dark values.
+        val samples = FloatArray(4097) { OilColor.srgbToLinear(it / 2048f) }
+        fun linear(c: Float): Float {
+            if (c <= 0f) return 0f
+            if (c >= 2f) return OilColor.srgbToLinear(c)
+            val u = c * 2048f
+            val i = u.toInt()
+            return samples[i] + (samples[i + 1] - samples[i]) * (u - i)
+        }
+    }
+
+    fun packedVertices(): FloatArray {
+        if (streamingCount != 0) {
+            check(vertexCount == streamingCount)
+            return scratch
+        }
+        val n = vertexCount * 12
+        if (scratch.size < n) scratch = FloatArray(n)
+        val dst = scratch
+        var j = 0
+        for (i in 0 until vertexCount) {
+            val p = i * 3
+            val c = i * 4
+            dst[j++] = pos[p]; dst[j++] = pos[p + 1]; dst[j++] = pos[p + 2]
+            dst[j++] = nrm[p]; dst[j++] = nrm[p + 1]; dst[j++] = nrm[p + 2]
+            dst[j++] = uv[i * 2]; dst[j++] = uv[i * 2 + 1]
+            dst[j++] = col[c]; dst[j++] = col[c + 1]; dst[j++] = col[c + 2]; dst[j++] = col[c + 3]
+        }
+        return dst
+    }
+
+    /** Keep the original index layout in both meshes. Compact only after
+     * culling, never truncate, and collapse any unused tail to zero area. */
+    internal fun finishQuads(compact: StrokeMeshBuilder): StrokeMeshBuilder {
+        check(streamingCount > 0 && compact.streamingCount > 0 && vertexCount % 4 == 0)
+        val dst = if (vertexCount <= compact.streamingCount) compact else this
+        check(vertexCount <= dst.streamingCount)
+        val written = vertexCount * 12
+        if (dst !== this) scratch.copyInto(dst.scratch, endIndex = written)
+        dst.scratch.fill(0f, written, dst.streamingCount * 12)
+        dst.vertexCount = dst.streamingCount
+        dst.indexCount = dst.streamingCount / 4 * 6
+        return dst
+    }
+
+    internal fun loadStatic(vertices: ByteArray, triangles: IntArray) {
+        bakedVertices = vertices
+        vertexCount = vertices.size / 48
+        indices = triangles
+        indexCount = triangles.size
+    }
+
     private fun ensureVerts(extra: Int) {
         val need = vertexCount + extra
         if (need <= vertCap) return
@@ -84,13 +153,30 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         a: Float = 1f,
         alreadyLinear: Boolean = false,
     ): Int {
+        if (streamingCount != 0) {
+            val i = vertexCount++
+            var offset = i * 12
+            scratch[offset++] = px
+            scratch[offset++] = py
+            scratch[offset++] = pz
+            scratch[offset++] = nx
+            scratch[offset++] = ny
+            scratch[offset++] = nz
+            scratch[offset++] = u
+            scratch[offset++] = 1f - v
+            scratch[offset++] = if (alreadyLinear) max(0f, c.r) else Transfer.linear(c.r)
+            scratch[offset++] = if (alreadyLinear) max(0f, c.g) else Transfer.linear(c.g)
+            scratch[offset++] = if (alreadyLinear) max(0f, c.b) else Transfer.linear(c.b)
+            scratch[offset] = clamp01(a)
+            return i
+        }
         ensureVerts(1)
         val i = vertexCount++
         val p3 = i * 3
         pos[p3] = px; pos[p3 + 1] = py; pos[p3 + 2] = pz
         nrm[p3] = nx; nrm[p3 + 1] = ny; nrm[p3 + 2] = nz
         val u2 = i * 2
-        uv[u2] = u; uv[u2 + 1] = v
+        uv[u2] = u; uv[u2 + 1] = 1f - v // PICO Unlit samples from the lower left, bitmap rows start at the top.
         val c4 = i * 4
         if (alreadyLinear) {
             col[c4] = max(0f, c.r)
@@ -116,6 +202,10 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     }
 
     fun addQuadIndices(i0: Int, i1: Int, i2: Int, i3: Int) {
+        if (streamingCount != 0) {
+            indexCount += 6
+            return
+        }
         ensureIndices(6)
         val k = indexCount
         indices[k] = i0; indices[k + 1] = i1; indices[k + 2] = i2
@@ -298,10 +388,11 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         center: Vec3,
         sx: Float, sy: Float, sz: Float,
         rotY: Float = 0f,
+        rotation: Quat? = null,
         colorFn: (world: Vec3, normal: Vec3) -> Rgb,
     ) {
         val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
-        val q = if (rotY != 0f) Quat.fromYaw(rotY) else Quat.IDENTITY
+        val q = rotation ?: if (rotY != 0f) Quat.fromYaw(rotY) else Quat.IDENTITY
         val faces = arrayOf(
             Pair(Vec3(0f, 0f, 1f), arrayOf(Vec3(-hx, -hy, hz), Vec3(hx, -hy, hz), Vec3(hx, hy, hz), Vec3(-hx, hy, hz))),
             Pair(Vec3(0f, 0f, -1f), arrayOf(Vec3(hx, -hy, -hz), Vec3(-hx, -hy, -hz), Vec3(-hx, hy, -hz), Vec3(hx, hy, -hz))),
@@ -330,6 +421,7 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         rings: Int,
         segments: Int,
         inward: Boolean = false,
+        deform: ((Vec3) -> Vec3)? = null,
         colorFn: (world: Vec3, normal: Vec3) -> Rgb = { _, _ -> Rgb(1f, 1f, 1f) },
     ) {
         val base = vertexCount
@@ -344,7 +436,8 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
                 val dx = cos(theta) * sp
                 val dy = cp
                 val dz = sin(theta) * sp
-                val wp = Vec3(center.x + dx * radius, center.y + dy * radius, center.z + dz * radius)
+                val wp = if (deform == null) Vec3(center.x + dx * radius, center.y + dy * radius, center.z + dz * radius)
+                    else center + deform(Vec3(dx, dy, dz)) * radius
                 val n = if (inward) Vec3(-dx, -dy, -dz) else Vec3(dx, dy, dz)
                 val c = colorFn(wp, n)
                 addVertex(wp.x, wp.y, wp.z, n.x, n.y, n.z, u, v, c)

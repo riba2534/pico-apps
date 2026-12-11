@@ -256,8 +256,8 @@ class ControllerActionMapper {
 
         val lTrigEdge = !frame.leftPointingAtHud && (l.triggerEdgeLatched || (lTrigHigh && !prevLTrigFire))
         val rTrigEdge = !frame.rightPointingAtHud && (r.triggerEdgeLatched || (rTrigHigh && !prevRTrigFire))
-        prevLTrigFire = if (lTrigHigh) true else (prevLTrigFire && lTrig >= TRIGGER_RELEASE_THRESHOLD)
-        prevRTrigFire = if (rTrigHigh) true else (prevRTrigFire && rTrig >= TRIGGER_RELEASE_THRESHOLD)
+        prevLTrigFire = l.triggerPressed || lTrig >= TRIGGER_FIRE_THRESHOLD || (prevLTrigFire && lTrig >= TRIGGER_RELEASE_THRESHOLD)
+        prevRTrigFire = r.triggerPressed || rTrig >= TRIGGER_FIRE_THRESHOLD || (prevRTrigFire && rTrig >= TRIGGER_RELEASE_THRESHOLD)
 
         if (lTrigEdge) outCommands.add(ControllerCommand.FireSonar(ControllerSide.LEFT))
         if (rTrigEdge) outCommands.add(ControllerCommand.FireSonar(ControllerSide.RIGHT))

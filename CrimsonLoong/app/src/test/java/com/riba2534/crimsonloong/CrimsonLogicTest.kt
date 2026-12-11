@@ -234,7 +234,6 @@ class CrimsonLogicTest {
         val redFile = File(assetsMeshes, "dragon_anim_red.canm")
         val whiteFile = File(assetsMeshes, "dragon_anim_white.canm")
         val railsFile = File(assetsMeshes, "dragon_rails.json")
-        if (!redFile.exists()) return // Skipped only on M2 worktree before M1 merge
 
         val red = DragonTrack.parse(redFile.readBytes())
         val white = DragonTrack.parse(whiteFile.readBytes())

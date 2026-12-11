@@ -22,6 +22,7 @@ class CollisionField(
     val extentY: Float = 60f,
     val extentZ: Float = 384f,
     val metersScale: Float = 4f,
+    private val obstacles: IntArray = intArrayOf(),
 ) {
     init {
         require(dimX >= 2 && dimY >= 2 && dimZ >= 2) { "Invalid SDF dims: $dimX x $dimY x $dimZ" }
@@ -109,9 +110,45 @@ class CollisionField(
         return p to v
     }
 
+    // 40 cm samples of actual wood, rock and coral surfaces. Search only
+    // adjacent occupied columns. A voxel centre is padded by half a cell.
+    fun obstacleClearance(p: Vec3, radius: Float = 0.55f): Float {
+        if (obstacles.isEmpty()) return Float.POSITIVE_INFINITY
+        val x = floor(p.x * 2.5f).toInt() + 512
+        val y = floor(p.y * 2.5f).toInt() + 512
+        val z = floor(p.z * 2.5f).toInt() + 512
+        var best = Float.POSITIVE_INFINITY
+        for (k in z-2..z+2) {
+            val first = (k shl 20) + ((y-2) shl 10)
+            val last = first + 5*1024
+            var i = obstacles.binarySearch(first)
+            if (i < 0) i = -i-1
+            while (i < obstacles.size && obstacles[i] < last) {
+                val key = obstacles[i++]
+                val u = key and 1023
+                if (kotlin.math.abs(u-x) > 2) continue
+                val dx = (u-511.5f)*0.4f - p.x
+                val dy = (((key shr 10) and 1023)-511.5f)*0.4f - p.y
+                val dz = (k-511.5f)*0.4f - p.z
+                best = minOf(best, dx*dx + dy*dy + dz*dz)
+            }
+        }
+        return kotlin.math.sqrt(best) - 0.20f - radius
+    }
+
+    fun clearLine(from: Vec3, to: Vec3): Boolean {
+        val delta = to - from
+        val count = (delta.length() / 0.32f).toInt()
+        for (i in 1 until count) {
+            val p = from + delta * (i.toFloat() / count)
+            if (sample(p) > 0f || obstacleClearance(p, 0.09f) < 0f) return false
+        }
+        return true
+    }
+
     companion object {
         /** Parses `sdf_collision.bin` produced by `tools/gen_abyssal.cpp`. */
-        fun fromBytes(bytes: ByteArray): CollisionField {
+        fun fromBytes(bytes: ByteArray, obstacleBytes: ByteArray = byteArrayOf()): CollisionField {
             require(bytes.size >= 12) { "sdf_collision.bin too short: ${bytes.size}" }
             val bb = ByteBuffer.wrap(bytes, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
             val cx = bb.int
@@ -119,7 +156,10 @@ class CollisionField(
             val cz = bb.int
             val payload = ByteArray(bytes.size - 12)
             System.arraycopy(bytes, 12, payload, 0, payload.size)
-            return CollisionField(cx, cy, cz, payload)
+            val points = ByteBuffer.wrap(obstacleBytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+            val obstacles = IntArray(points.remaining())
+            points.get(obstacles)
+            return CollisionField(cx, cy, cz, payload, obstacles = obstacles)
         }
 
         /** Open-water fallback field (flat seabed at y = -48m) for unit tests or pre-load state. */

@@ -17,6 +17,16 @@ local.properties
 .env
 .env.*
 
+# Android signing material and sidecar signatures
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pk8
+*.idsig
+signing.properties
+keystore.properties
+
 # IDE & editor files
 .idea/
 **/.idea/

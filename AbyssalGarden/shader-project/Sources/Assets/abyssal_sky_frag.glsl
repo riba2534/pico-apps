@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -103,7 +104,20 @@ float sampleCausScalar(sampler2D tW, vec2 uv, float t) {
 
 vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
-    vec2 o = vec2(0.0045, 0.0028);
+    if (d >= 100.0) return vec3(0.33);
+    if (d > 24.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        return vec3(mix(min(lum * lum * 2.1, 3.8), 0.33, ss(35.0, 100.0, d)));
+    }
+    // Chromatic separation is below a texel at mid distance. Preserve
+    // both moving caustic layers with four taps instead of eight.
+    if (d > 17.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        float low = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
+        float broad = pow(max(lum,0.0),1.85)*2.2*(.45+.75*low);
+        return vec3(min(mix(broad,lum*lum*2.1,ss(19.0,24.0,d)),3.8));
+    }
+    vec2 o = vec2(0.0045, 0.0028) * ss(17.0, 12.0, d);
     vec3 a = vec3(
         sampleCausScalar(tW, q / 3.3 + o, t),
         sampleCausScalar(tW, q / 3.3, t),
@@ -116,6 +130,7 @@ vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
 
 float sampleCausSimple(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
+    if (d >= 100.0) return 0.33;
     float a = sampleCausScalar(tW, q / 4.1, t);
     float b = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
     float c = min(pow(max(a, 0.0), 1.35) * 1.45 * (0.45 + b * 0.70), 2.5);
@@ -154,6 +169,7 @@ vec3 evalHandAndTorch(
     vec3 wp, vec3 N, vec3 V, vec3 alb, float gloss, float flu, float z,
     vec4 handL, vec4 handR, vec4 torchDir, float causMod
 ) {
+    if (handL.w + handR.w + abs(torchDir.w) < 0.001) return vec3(0.0);
     vec3 acc = vec3(0.0);
     vec3 sg = sgCol(z);
     if (handL.w > 0.001) {
@@ -184,8 +200,8 @@ vec3 evalHandAndTorch(
             acc += colR * att * (alb * ndl * (0.75 + flu * 0.95) + vec3(spec) * 0.55);
         }
     }
-    if (torchDir.w > 0.001) {
-        vec3 origin = (handR.w > 0.01) ? handR.xyz : handL.xyz;
+    if (abs(torchDir.w) > 0.001) {
+        vec3 origin = (torchDir.w > 0.0) ? handR.xyz : handL.xyz;
         vec3 fromOrg = wp - origin;
         float d2 = dot(fromOrg, fromOrg);
         if (d2 < 625.0 && d2 > 0.02) {
@@ -195,7 +211,7 @@ vec3 evalHandAndTorch(
             if (cone > 0.001) {
                 vec3 Lt = -dirToFrag;
                 float ndl = 0.18 + 0.82 * sat(dot(N, Lt));
-                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * torchDir.w;
+                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * abs(torchDir.w);
                 vec3 tCol = mix(vec3(0.42, 0.95, 1.00), vec3(0.78, 0.64, 1.00), z * 0.35);
                 vec3 Ht = normalize(V + Lt);
                 float spec = pow(sat(dot(N, Ht)), mix(14.0, 64.0, gloss)) * (0.25 + gloss * 0.95);

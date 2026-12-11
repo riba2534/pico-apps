@@ -136,20 +136,19 @@ class WonderVisualsTest {
     }
 
     @Test
-    fun realTerrainHolesAreSealedSentinelsFilteredAndClothFlutterWeightsBounded() {
+    fun generatedRocksHaveNoRepairableHolesAndClothFlutterWeightsAreBounded() {
         val cliffFile = assetFile("meshes/rock_cliff.cmesh")
         val mossFile = assetFile("meshes/rock_moss.cmesh")
         val clothFile = assetFile("meshes/arch_cloth.cmesh")
         val pineFile = assetFile("meshes/flora_pine.cinst")
-        if (!cliffFile.exists()) return
 
         val cliff = TerrainMeshRefiner.parseRawCMesh(cliffFile.readBytes())
         val moss = TerrainMeshRefiner.parseRawCMesh(mossFile.readBytes())
         val report = TerrainMeshRefiner.patchCliffHolesAndWinding(cliff, moss)
 
-        assertTrue("Expected real cliff holes sealed (>= 7), got ${report.holesSealed}", report.holesSealed >= 7)
-        assertTrue("Expected added patch triangles >= 12, got ${report.trianglesAdded}", report.trianglesAdded >= 12)
-        assertTrue("Expected flipped cliff triangles fixed >= 20, got ${report.flippedTrianglesFixed}", report.flippedTrianglesFixed >= 20)
+        assertEquals("All cliff faces must point outwards", 0, report.flippedTrianglesFixed)
+        assertEquals("Generated cliff should require no hole repairs", 0, report.holesSealed)
+        assertEquals(0, report.trianglesAdded)
         assertEquals("No small true cliff holes should remain unpatched", 0, report.remainingSmallTrueHoles)
         assertEquals(cliff.indexCount + report.trianglesAdded * 3, report.patchedCliff.indexCount)
 
@@ -158,9 +157,8 @@ class WonderVisualsTest {
         assertEquals(moss.vertexCount, harmMoss.vertexCount)
         assertEquals(moss.indexCount, harmMoss.indexCount)
 
-        // Verify sentinel rows (y=-900, scale=0) are completely stripped from flora_pine.cinst
         val pinesAll = TerrainMeshRefiner.filterCInstRecords(pineFile.readBytes(), stride = 1)
-        assertEquals("942 raw pine rows minus 16 sentinels = 926 valid pines", 926, pinesAll.size)
+        assertEquals("Every generated pine is valid", 284, pinesAll.size)
         for (rec in pinesAll) {
             assertTrue("Pine Y must be above -100m, got ${rec.pos.y}", rec.pos.y > 0f)
             assertTrue("Pine scale must be positive", rec.scale.x > 0.05f && rec.scale.y > 0.05f)
@@ -185,7 +183,6 @@ class WonderVisualsTest {
     @Test
     fun recessedDragonThroatNeverProtrudesThroughLowerJawAtAnyRoarAngle() {
         val jawFile = assetFile("meshes/dragon_head_jaw.cmesh")
-        if (!jawFile.exists()) return
         val jaw = TerrainMeshRefiner.parseRawCMesh(jawFile.readBytes())
         val stride = if (jaw.hasTangent) 48 else 32
         val vb = ByteBuffer.wrap(jaw.vertexBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -349,20 +346,17 @@ class WonderVisualsTest {
     }
 
     @Test
-    fun cliffPatcherWithMossRespectsMossCutoutsAndOnlyPatchesTrueMissingRockHoles() {
-        val cliffFile = assetFile("meshes/rock_cliff.cmesh")
-        val mossFile = assetFile("meshes/rock_moss.cmesh")
-        if (!cliffFile.exists() || !mossFile.exists()) return
-        val cliff = TerrainMeshRefiner.parseRawCMesh(cliffFile.readBytes())
-        val moss = TerrainMeshRefiner.parseRawCMesh(mossFile.readBytes())
-        val withMoss = TerrainMeshRefiner.patchCliffHolesAndWinding(cliff, moss)
-        val withoutMoss = TerrainMeshRefiner.patchCliffHolesAndWinding(cliff, null)
-        // Passing moss topology must prevent patching over valid moss cutout patches!
-        assertTrue(
-            "Moss-aware patching (${withMoss.trianglesAdded} tris) must add strictly fewer triangles than naive cliff-only (${withoutMoss.trianglesAdded})",
-            withMoss.trianglesAdded < withoutMoss.trianglesAdded,
-        )
-        assertTrue("Moss-aware patching must still seal real cliff holes (>= 7)", withMoss.holesSealed >= 7)
+    fun vinesShareVerticesWithCliffRims() {
+        val rock = TerrainMeshRefiner.parseRawCMesh(assetFile("meshes/rock_cliff.cmesh").readBytes())
+        val data = ByteBuffer.wrap(rock.vertexBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val anchors = HashSet<Vec3>()
+        repeat(rock.vertexCount) { i ->
+            data.position(i * if (rock.hasTangent) 48 else 32)
+            anchors += Vec3(data.float, data.float, data.float)
+        }
+        val vines = TerrainMeshRefiner.filterCInstRecords(assetFile("meshes/cliff_vines.cinst").readBytes())
+        assertTrue(vines.size >= 32)
+        vines.forEach { assertTrue(it.pos in anchors) }
     }
 
     private fun assertBorderLuminanceNearZero(tex: ProceduralTextureData, maxAllowed: Int) {

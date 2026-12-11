@@ -272,7 +272,7 @@ class OilPaintInteractionTest {
             assertNotNull(next)
             visited.add(next!!.second.id)
         }
-        assertEquals(listOf("ridge", "cabin", "inside", "overlook", "ridge"), visited)
+        assertEquals(listOf("ridge", "cabin", "inside", "easel", "overlook", "ridge"), visited)
 
         // Move to cabin, wander 5m away -> reset returns to cabin; reset again at cabin -> returns to ridge origin
         val cabinVp = aurora.viewpoints[1]
@@ -345,7 +345,7 @@ class OilPaintInteractionTest {
             brush.tryEmit(SceneId.AURORA, Vec3(x, 224f, 300f), Quat.IDENTITY, Vec3(1.1f, 0.2f, 0f), eye, 0.9f)
         }
         assertEquals("strictly bounded by ring buffer capacity", 192, brush.activeCount)
-        assertEquals(350L, brush.totalEmitted)
+        assertEquals("two overlapping dabs per 11 cm sample at this speed", 700L, brush.totalEmitted)
 
         // Fixed vertex count invariant for RawMeshFactory.updateDynamicVertices
         brush.writeToMesh(builder, eye, initial = true)

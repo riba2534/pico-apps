@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -103,7 +104,20 @@ float sampleCausScalar(sampler2D tW, vec2 uv, float t) {
 
 vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
-    vec2 o = vec2(0.0045, 0.0028);
+    if (d >= 100.0) return vec3(0.33);
+    if (d > 24.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        return vec3(mix(min(lum * lum * 2.1, 3.8), 0.33, ss(35.0, 100.0, d)));
+    }
+    // Chromatic separation is below a texel at mid distance. Preserve
+    // both moving caustic layers with four taps instead of eight.
+    if (d > 17.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        float low = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
+        float broad = pow(max(lum,0.0),1.85)*2.2*(.45+.75*low);
+        return vec3(min(mix(broad,lum*lum*2.1,ss(19.0,24.0,d)),3.8));
+    }
+    vec2 o = vec2(0.0045, 0.0028) * ss(17.0, 12.0, d);
     vec3 a = vec3(
         sampleCausScalar(tW, q / 3.3 + o, t),
         sampleCausScalar(tW, q / 3.3, t),
@@ -116,6 +130,7 @@ vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
 
 float sampleCausSimple(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
+    if (d >= 100.0) return 0.33;
     float a = sampleCausScalar(tW, q / 4.1, t);
     float b = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
     float c = min(pow(max(a, 0.0), 1.35) * 1.45 * (0.45 + b * 0.70), 2.5);
@@ -154,6 +169,7 @@ vec3 evalHandAndTorch(
     vec3 wp, vec3 N, vec3 V, vec3 alb, float gloss, float flu, float z,
     vec4 handL, vec4 handR, vec4 torchDir, float causMod
 ) {
+    if (handL.w + handR.w + abs(torchDir.w) < 0.001) return vec3(0.0);
     vec3 acc = vec3(0.0);
     vec3 sg = sgCol(z);
     if (handL.w > 0.001) {
@@ -184,8 +200,8 @@ vec3 evalHandAndTorch(
             acc += colR * att * (alb * ndl * (0.75 + flu * 0.95) + vec3(spec) * 0.55);
         }
     }
-    if (torchDir.w > 0.001) {
-        vec3 origin = (handR.w > 0.01) ? handR.xyz : handL.xyz;
+    if (abs(torchDir.w) > 0.001) {
+        vec3 origin = (torchDir.w > 0.0) ? handR.xyz : handL.xyz;
         vec3 fromOrg = wp - origin;
         float d2 = dot(fromOrg, fromOrg);
         if (d2 < 625.0 && d2 > 0.02) {
@@ -195,7 +211,7 @@ vec3 evalHandAndTorch(
             if (cone > 0.001) {
                 vec3 Lt = -dirToFrag;
                 float ndl = 0.18 + 0.82 * sat(dot(N, Lt));
-                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * torchDir.w;
+                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * abs(torchDir.w);
                 vec3 tCol = mix(vec3(0.42, 0.95, 1.00), vec3(0.78, 0.64, 1.00), z * 0.35);
                 vec3 Ht = normalize(V + Lt);
                 float spec = pow(sat(dot(N, Ht)), mix(14.0, 64.0, gloss)) * (0.25 + gloss * 0.95);
@@ -260,22 +276,17 @@ void fxFrag(
     float mode = vcol.r;
 
     if (mode < 0.06) {
-        // Ultra-feathered Volumetric God Rays with smooth Gaussian silhouette & longitudinal breathing shimmer!
-        vec3 N = normalize(stageToGardenDir(normW, rootRot));
-        float edge = pow(abs(dot(N, -rd)), 2.35);
-        float verticalFade = ss(0.0, 0.20, uv0.y) * ss(1.0, 0.24, uv0.y);
-        float nearFade = ss(2.8, 10.5, d) * ss(155.0, 44.0, d);
-        vec2 q = causUV(wp);
-        float pat1 = sampleCausScalar(causTex, q / 17.0 + vec2(vcol.b, 0.0), uTime * 0.55);
-        float pat2 = sampleCausScalar(causTex, q.yx / 9.0 + vec2(0.31), uTime * 0.42);
-        float breathe = 0.84 + 0.16 * sin(uv0.y * 8.5 - uTime * 0.78 + vcol.b * 20.0);
-        float streaks = (0.42 + 0.78 * ss(0.12, 0.90, pat1 * 0.48) * (0.60 + 0.40 * ss(0.08, 0.78, pat2 * 0.48))) * breathe;
-        float mu = max(dot(rd, SUN_DIR), 0.0);
-        float phase = mix(0.55 + 1.25 * mu * mu, 0.88, z);
-        vec3 wc = mix(vec3(0.24, 0.84, 1.00), vec3(0.76, 0.62, 1.00), z);
-        vec3 depthExt = exp(-sgCol(z) * d * 0.28 + kdCol(z) * (min(wp.y, 0.0) / SUN_DIR.y) * 0.34);
-        vec3 rayCol = wc * SUNC * depthExt * edge * verticalFade * nearFade * streaks * phase * vcol.g * 0.82;
-        outColor = clamp(pow(max(rayCol * rootRot.z, vec3(0.0)), vec3(1.35)), vec3(0.0), vec3(0.65));
+        // Closed shafts draw one wall only. A single spectral approximation
+        // accounts for distance and depth instead of three exp/pow pairs.
+        float edge = dot(normW, (camW - posW)/d);
+        float fade = ss(0.0,0.20,vcol.a)*ss(1.0,0.28,vcol.a)*ss(2.8,10.5,d)*ss(128.0,46.0,d);
+        float ripple = texture(causTex, causUV(wp)/14.0 + vec2(vcol.b,uTime*0.018)).r;
+        float mu = max(dot(rd,SUN_DIR),0.0);
+        float gain = vcol.g * edge*edge * fade * (0.48 + ripple*0.56)
+                   * (0.55 + 1.25*mu*mu) * rootRot.z * 1.72;
+        float t = max(0.0, gain * exp2(-0.0095*d + 0.011*wp.y));
+        vec3 tint = mix(vec3(0.15,1.36,1.64),vec3(1.10,0.91,1.65),rootPos.w);
+        outColor = min(vec3(0.65), tint * t * sqrt(t));
         outAlpha = 1.0;
     } else if (mode < 0.20) {
         // Hydrothermal Vent Shimmering Golden-Cyan Mineral Light Plume (ADD)

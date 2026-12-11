@@ -660,6 +660,7 @@ def Xform "Root"
         float4 inputs:rootPos = (0, 0, 0, 0)
         float4 inputs:rootRot = (1, 0, 0.62, 1)
         float4 inputs:uSwimFlow = (0, 0, 0, 0)
+        float4 inputs:uEyeCenter = (0, 0, 0, 0)
         asset inputs:causTex = @../Assets/placeholder_caus.png@
         token outputs:mtlx:surface.connect = </Root/AbyssalFx/UnlitSurface.outputs:out>
         token outputs:spatial:vertex.connect = </Root/AbyssalFx/GeomMod.outputs:out>
@@ -714,7 +715,7 @@ def Xform "Root"
 
         def NodeGraph "VertCF" ( customData = { bool isCustomFunction = 1 } )
         {
-            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uSwimFlow", "outputs:outOffset"]
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uSwimFlow", "inputs:uEyeCenter", "outputs:outOffset"]
             asset inputs:sourceFile = @../Assets/abyssal_fx_vert.glsl@
             string inputs:functionName = "fxVert"
             float3 inputs:posO.connect = </Root/AbyssalFx/PosO.outputs:out>
@@ -727,6 +728,7 @@ def Xform "Root"
             float4 inputs:rootPos.connect = </Root/AbyssalFx.inputs:rootPos>
             float4 inputs:rootRot.connect = </Root/AbyssalFx.inputs:rootRot>
             float4 inputs:uSwimFlow.connect = </Root/AbyssalFx.inputs:uSwimFlow>
+            float4 inputs:uEyeCenter.connect = </Root/AbyssalFx.inputs:uEyeCenter>
             float3 outputs:outOffset
         }
 

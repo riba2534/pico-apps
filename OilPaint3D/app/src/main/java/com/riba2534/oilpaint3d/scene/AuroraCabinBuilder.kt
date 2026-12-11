@@ -1,3 +1,5 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.scene
 
 import com.riba2534.oilpaint3d.oil.*
@@ -8,6 +10,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -33,6 +36,30 @@ import kotlin.math.sqrt
  *     colorful leather-bound bookshelves, patchwork quilt bed & crimson curtains.
  */
 object AuroraCabinBuilder {
+    private const val GLASS_DEPTH = .024f
+
+    /** Two reflected bands inside the upper lights. Their entire soft halo
+     * clears both crossbars even at full pressure and maximum tilt. */
+    fun reflectAurora(core: StrokeMeshBuilder, halo: StrokeMeshBuilder, window: Vec3,
+                      direction: Float, pressure: Float, time: Float) {
+        if (pressure <= 0f) return
+        val tilt = Vec3(.32f * direction * pressure, 1f, 0f).normalized()
+        val across = Vec3(tilt.y, -tilt.x, 0f)
+        for (j in 0 until 32) {
+            val u = j / 31f
+            val x = (j % 16 - 7.5f) * .024f + if (j < 16) -.286f else .286f
+            val y = .208f + .04f * sin(u * 7f - time * direction * .8f)
+            val p = window + Vec3(x, y, -GLASS_DEPTH + .007f + j * .00016f)
+            val color = Rgb(.045f, .82f, .51f).mix(Rgb(.47f, .38f, .91f), u) * (.27f + .73f * pressure)
+            val length = (.079f + .114f * pressure) *
+                (.77f + .17f * sin(19f * u + time) + .06f * cos(j * 3.5f))
+            core.addDab(p, tilt, across, -Vec3.FORWARD, .029f, length, j % 4,
+                color * .13f, color, alreadyLinear = true)
+            halo.addDab(p + Vec3(0f, 0f, .002f), tilt, across, -Vec3.FORWARD,
+                .056f, length * 1.28f, j % 4, color * .43f, color * .12f, alreadyLinear = true)
+        }
+    }
+
 
     data class CabinMeshes(
         val solid: StrokeMeshBuilder,
@@ -176,6 +203,27 @@ object AuroraCabinBuilder {
                 }
             }
 
+            // A seam can start on timber and end over a pane. Intersect the whole
+            // bristle rectangle with the opening, including the width across rows.
+            fun plank(u: Float, v: Float, lift: Float, width: Float, length: Float, cell: Int,
+                      a: Rgb, b: Rgb, flip: Boolean = false) {
+                if (holes.isEmpty()) {
+                    strokes.addSurfaceDab(pt(u, v), nrm, uDir, lift, width, length, cell, a, b, flip)
+                    return
+                }
+                var x0 = u * uLen - length * .5f
+                var x1 = x0 + length
+                for (hole in holes) {
+                    val half = width * .5f / vLen
+                    if (v + half < hole[2] || v - half > hole[3]) continue
+                    if (u <= hole[0]) x1 = min(x1, hole[0] * uLen - .003f)
+                    else if (u >= hole[1]) x0 = max(x0, hole[1] * uLen + .003f)
+                    else return
+                }
+                if (x1 - x0 > .01f) strokes.addSurfaceDab(pt((x0 + x1) * .5f / uLen, v),
+                    nrm, uDir, lift, width, x1 - x0, cell, a, b, flip)
+            }
+
             if (rows > 0f) {
                 val nRows = max(1, (vLen / rows).toInt())
                 val rowH = vLen / nRows
@@ -189,7 +237,7 @@ object AuroraCabinBuilder {
                         if (u in 0.02f..0.98f && !inHole(u, v) && !inHole(u - l * 0.4f / uLen, v) && !inHole(u + l * 0.4f / uLen, v)) {
                             val wp = pt(u, v)
                             val c1 = OilColor.jitter(evalC(wp, rowTone, rng.nextFloat()), rng.nextFloat(), rng.nextFloat(), rng.nextFloat(), 0.26f)
-                            strokes.addSurfaceDab(wp, nrm, uDir, 0.014f + 0.006f * rng.nextFloat(), rowH * 1.24f, l, rng.nextInt(3), c1, (c1 * 1.22f).clamp01Rgb(), rng.nextFloat() > 0.5f)
+                            plank(u, v, 0.014f + 0.006f * rng.nextFloat(), rowH * 1.24f, l, rng.nextInt(3), c1, (c1 * 1.22f).clamp01Rgb(), rng.nextFloat() > 0.5f)
                         }
                         dist += l * 0.78f
                     }
@@ -201,8 +249,8 @@ object AuroraCabinBuilder {
                             val v = r.toFloat() / nRows
                             if (u in 0.02f..0.98f && !inHole(u, v)) {
                                 val wp = pt(u, v)
-                                val sc = evalC(wp, tone * 0.34f, rng.nextFloat())
-                                strokes.addSurfaceDab(wp, nrm, uDir, 0.020f, rowH * 0.20f, l, 6, sc, sc * 1.1f)
+                                val sc = evalC(wp, tone * (if (isExt) .34f else .73f), rng.nextFloat())
+                                plank(u, v, 0.020f, rowH * (if (isExt) .20f else .083f), l, 6, sc, sc * 1.1f)
                             }
                             seamD += l * 0.90f
                         }
@@ -225,11 +273,13 @@ object AuroraCabinBuilder {
         fun addPaintedBox(
             lx: Float, ly: Float, lz: Float, sx: Float, sy: Float, sz: Float,
             key: String, isExt: Boolean, tone: Float = 1f, dabsCount: Int = 24, rotY: Float = 0f,
+            northBar: Boolean = false,
         ) {
             val center = origin + Vec3(lx, ly, lz)
             val q = if (rotY != 0f) Quat.fromYaw(rotY) else Quat.IDENTITY
             solid.addBox(center, sx, sy, sz, rotY) { wp, wn ->
-                (if (isExt) extColor(key, wp, wn, tone, 0.5f) else intColor(key, wp, wn, tone, 0.5f)) * 0.86f
+                if (northBar && wn.z > .99f) intColor("beam", wp, wn, .67f, .45f)
+                else (if (isExt) extColor(key, wp, wn, tone, 0.5f) else intColor(key, wp, wn, tone, 0.5f)) * 0.86f
             }
             val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
             repeat(dabsCount) { i ->
@@ -245,12 +295,30 @@ object AuroraCabinBuilder {
                     4 -> { lp = Vec3(rx * hx, hy, ry * hz); ln = Vec3(0f, 1f, 0f); ld = Vec3(1f, 0f, 0f); w = minOf(sz, 0.22f); l = minOf(sx, 0.55f) }
                     else -> { lp = Vec3(rx * hx, -hy, ry * hz); ln = Vec3(0f, -1f, 0f); ld = Vec3(1f, 0f, 0f); w = minOf(sz, 0.22f); l = minOf(sx, 0.55f) }
                 }
-                val wp = center + q.rotate(lp)
+                // Keep the complete bristle footprint on its own face. In
+                // particular no gold or masonry dabs may cross a picture frame.
+                val fitted = lp - ld * (rx * l * .43f) -
+                    (if (face < 4) Vec3.UP else -Vec3.FORWARD) * (ry * w * .37f)
+                val wp = center + q.rotate(fitted)
                 val wn = q.rotate(ln).normalized()
                 val wd = q.rotate(ld).normalized()
                 val c0 = if (isExt) extColor(key, wp, wn, tone, rng.nextFloat()) else intColor(key, wp, wn, tone, rng.nextFloat())
                 val c1 = OilColor.jitter(c0, rng.nextFloat(), rng.nextFloat(), rng.nextFloat(), 0.26f)
-                strokes.addSurfaceDab(wp, wn, wd, 0.012f, w * 0.72f, l * 0.85f, rng.nextInt(5), c1, (c1 * 1.2f).clamp01Rgb())
+                val cell = rng.nextInt(5)
+                if (northBar && face == 0) {
+                    // Follow the grain rather than crossing the narrow face with
+                    // a dark transverse dab. The crosspiece covers the centre.
+                    val grain = if (sy > sx) Vec3.UP else Vec3.RIGHT
+                    val width = if (sy > sx) Vec3.RIGHT else Vec3.UP
+                    for (j in -1..1) {
+                        val p = center + wn * hz + grain * (.12f * j) + width * (.014f * j)
+                        val tint = intColor("beam", p, wn, .82f, .45f)
+                        strokes.addSurfaceDab(p, wn, grain, .0015f, .008f, .47f,
+                            6, tint * .72f, tint * 1.17f)
+                    }
+                } else {
+                    strokes.addSurfaceDab(wp, wn, wd, .003f, w * .72f, l * .85f, cell, c1, (c1 * 1.2f).clamp01Rgb())
+                }
             }
         }
 
@@ -277,26 +345,26 @@ object AuroraCabinBuilder {
 
         /** Builds a frost-rimmed translucent window pane so exterior glows warm amber while interior sees live outdoor Aurora! */
         fun addFrostedWindowGlaze(centerLocal: Vec3, uAxis: Vec3, vAxis: Vec3, outNrm: Vec3, width: Float, height: Float) {
-            val cWorld = origin + centerLocal
-            // Subtle warm-tinted translucent condensation sheet (low alpha ~0.22 in center, richer frosted corners)
-            val warmGlaze = Rgb(0.95f, 0.74f, 0.38f)
-            val coolFrost = Rgb(0.66f, 0.88f, 0.96f)
-            // Soft outer warm-golden perimeter glazes
+            // Set the glass inside the rebate, well behind the room-facing
+            // mullions. Clear glass adds no geometry or blend over the view.
+            val glass = origin + centerLocal + outNrm * GLASS_DEPTH
+            val ice = Rgb(.53f, .75f, .88f)
+            val light = Rgb(.94f, .90f, .71f)
             for (sx in floatArrayOf(-1f, 1f)) for (sy in floatArrayOf(-1f, 1f)) {
-                val corner = cWorld + uAxis * (sx * width * 0.34f) + vAxis * (sy * height * 0.32f)
-                frost.addDab(corner, vAxis, uAxis, outNrm, width * 0.44f, height * 0.44f, 4, coolFrost, warmGlaze, alpha = 0.34f)
-                // Delicate crystalline frost feather impasto strokes clinging to each windowpane corner!
+                val corner = glass + uAxis * (sx * width * .389f) + vAxis * (sy * height * .373f)
+                frost.addDab(corner, vAxis, uAxis, outNrm, width * .146f, height * .158f,
+                    4, ice * .65f, ice, alpha = .27f)
                 repeat(4) { k ->
-                    val fx = sx * width * (0.46f - 0.10f * k * rng.nextFloat())
-                    val fy = sy * height * (0.44f - 0.10f * rng.nextFloat())
-                    val fp = cWorld + uAxis * fx + vAxis * fy
-                    val fDir = (uAxis * (-sx * (0.5f + rng.nextFloat())) + vAxis * (-sy * (0.4f + rng.nextFloat()))).normalized()
-                    val fc = Rgb(0.76f, 0.92f, 0.98f).mix(Rgb(1.0f, 0.86f, 0.56f), 0.35f)
-                    strokes.addSurfaceDab(fp, outNrm, fDir, 0.008f, 0.055f, 0.14f + 0.08f * rng.nextFloat(), 6, fc, (fc * 1.15f).clamp01Rgb())
+                    val fx = sx * width * (.412f - .037f * k * rng.nextFloat())
+                    val fy = sy * height * (.405f - .068f * rng.nextFloat())
+                    val fp = glass + uAxis * fx + vAxis * fy
+                    val dir = (uAxis * (-sx * (.5f + rng.nextFloat())) +
+                        vAxis * (-sy * (.4f + rng.nextFloat()))).normalized()
+                    val tint = ice.mix(light, .16f + .19f * k)
+                    strokes.addSurfaceDab(fp, -outNrm, dir, .003f + k * .0008f,
+                        .012f + .002f * k, .048f + .035f * rng.nextFloat(), 6, tint * .74f, tint)
                 }
             }
-            // Faint warm translucent shimmer across center (alpha 0.16 -> completely transparent to Aurora sky & snow!)
-            frost.addDab(cWorld, vAxis, uAxis, outNrm, width * 0.94f, height * 0.92f, 1, warmGlaze, coolFrost, alpha = 0.16f)
         }
 
         // =================== EXTERIOR SHELL (aurora_cabin.png!) ===================
@@ -305,7 +373,7 @@ object AuroraCabinBuilder {
             holes = listOf(floatArrayOf(0.234f, 0.406f, 0.417f, 0.792f), floatArrayOf(0.695f, 0.852f, 0f, 0.833f)))
         // North wall (-Z=-2.6): window
         addPaintedQuad(Vec3(3.2f, 0f, -2.6f), Vec3(-6.4f, 0f, 0f), Vec3(0f, 2.4f, 0f), "log", true, rows = 0.27f, strokeL = 1.1f,
-            holes = listOf(floatArrayOf(0.453f, 0.641f, 0.417f, 0.792f)))
+            holes = listOf(floatArrayOf(2.88f / 6.4f, 4.02f / 6.4f, .417f, .792f)))
         // West wall (-X=-3.2) & East wall (+X=3.2 with window)
         addPaintedQuad(Vec3(-3.2f, 0f, -2.6f), Vec3(0f, 0f, 5.2f), Vec3(0f, 2.4f, 0f), "log", true, rows = 0.27f, strokeL = 1.1f)
         addPaintedQuad(Vec3(3.2f, 0f, 2.6f), Vec3(0f, 0f, -5.2f), Vec3(0f, 2.4f, 0f), "log", true, rows = 0.27f, strokeL = 1.1f,
@@ -318,17 +386,27 @@ object AuroraCabinBuilder {
 
         // Window mullion crosses, sills & snow ledges (South, North, AND East!)
         for ((wx, wz, signZ) in listOf(Triple(-1.15f, 2.58f, 1f), Triple(-0.25f, -2.58f, -1f))) {
-            addPaintedBox(wx, 1.45f, wz, 0.055f, 0.90f, 0.08f, "frame", true, dabsCount = 6)
-            addPaintedBox(wx, 1.45f, wz, 1.14f, 0.055f, 0.08f, "frame", true, dabsCount = 6)
+            addPaintedBox(wx, 1.45f, wz, 0.055f, 0.90f, 0.08f, "frame", true, dabsCount = 6, northBar = signZ < 0f)
+            addPaintedBox(wx, 1.45f, wz, 1.14f, 0.055f, 0.102f, "frame", true, dabsCount = 6, northBar = signZ < 0f)
             addPaintedBox(wx, 0.97f, wz, 1.26f, 0.085f, 0.18f, "frame", true, dabsCount = 8)
             addPaintedBox(wx, 1.93f, wz, 1.26f, 0.085f, 0.16f, "frame", true, dabsCount = 8)
             addPaintedBox(wx - 0.59f, 1.45f, wz, 0.08f, 0.96f, 0.14f, "frame", true, dabsCount = 6)
             addPaintedBox(wx + 0.59f, 1.45f, wz, 0.08f, 0.96f, 0.14f, "frame", true, dabsCount = 6)
             addPaintedBox(wx, 2.02f, wz + signZ * 0.06f, 1.32f, 0.10f, 0.22f, "snow", true, dabsCount = 12)
         }
+        // The warm inner reveal closes the gap between the two north wall skins.
+        for (sign in floatArrayOf(-1f, 1f)) {
+            fun reveal(x: Float, y: Float, sx: Float, sy: Float, depth: Float) {
+                solid.addBox(origin + Vec3(x, y, -2.451f), sx, sy, depth) { p, n ->
+                    intColor("beam", p, n, .90f + n.z * .22f, .46f)
+                }
+            }
+            reveal(-.25f + sign * .582f, 1.45f, .080f, .941f, .171f)
+            reveal(-.25f, 1.45f + sign * .455f, 1.244f, .075f, .176f)
+        }
         // East window mullions & frame
         addPaintedBox(3.14f, 1.45f, 0.70f, 0.08f, 0.90f, 0.055f, "frame", true, dabsCount = 6)
-        addPaintedBox(3.14f, 1.45f, 0.70f, 0.08f, 0.055f, 1.22f, "frame", true, dabsCount = 6)
+        addPaintedBox(3.14f, 1.45f, 0.70f, 0.102f, 0.055f, 1.22f, "frame", true, dabsCount = 6)
         addPaintedBox(3.14f, 0.97f, 0.70f, 0.18f, 0.085f, 1.30f, "frame", true, dabsCount = 8)
         addPaintedBox(3.14f, 1.93f, 0.70f, 0.16f, 0.085f, 1.30f, "frame", true, dabsCount = 8)
 
@@ -394,7 +472,7 @@ object AuroraCabinBuilder {
         // Warm timber floor & inner log walls with dense overlapping impasto planks
         addPaintedQuad(Vec3(-3.0f, 0.03f, 2.4f), Vec3(6.0f, 0f, 0f), Vec3(0f, 0f, -4.8f), "floor", false, rows = 0.22f, strokeL = 1.05f)
         addPaintedQuad(Vec3(-3.0f, 0f, -2.4f), Vec3(6.0f, 0f, 0f), Vec3(0f, 2.4f, 0f), "wall", false, rows = 0.25f, strokeL = 0.95f,
-            holes = listOf(floatArrayOf(0.35f, 0.55f, 0.417f, 0.792f)))
+            holes = listOf(floatArrayOf(2.18f / 6f, 3.32f / 6f, .417f, .792f)))
         addPaintedQuad(Vec3(3.0f, 0f, 2.4f), Vec3(-6.0f, 0f, 0f), Vec3(0f, 2.4f, 0f), "wall", false, rows = 0.25f, strokeL = 0.95f,
             holes = listOf(floatArrayOf(0.125f, 0.292f, 0f, 0.833f), floatArrayOf(0.60f, 0.783f, 0.417f, 0.792f)))
         addPaintedQuad(Vec3(-3.0f, 0f, 2.4f), Vec3(0f, 0f, -4.8f), Vec3(0f, 2.4f, 0f), "wall", false, rows = 0.25f, strokeL = 0.95f)
@@ -517,9 +595,29 @@ object AuroraCabinBuilder {
                 dabsCount = 8,
             )
         }
-        // Textured stone masonry courses across upper chimney breast
-        addPaintedQuad(Vec3(-2.65f, 1.56f, -0.82f), Vec3(0f, 0f, 1.64f), Vec3(0f, 1.32f, 0f), "stone", false, rows = 0.20f, strokeL = 0.38f, emitSolid = false)
-        addPaintedQuad(Vec3(-2.72f, 2.86f, -0.56f), Vec3(0f, 0f, 1.12f), Vec3(0f, 1.05f, 0f), "stone", false, rows = 0.22f, strokeL = 0.36f, emitSolid = false)
+        // Stagger the exposed courses and face them into the room (+X).
+        for (row in 0 until 12) {
+            val lower = row < 7
+            val half = if (lower) .823f else .553f
+            val y = if (lower) 1.668f + row * .187f else 2.98f + (row - 7) * .21f
+            val count = (if (lower) 4 else 3) + row % 2
+            var z = -half
+            for (col in 1..count) {
+                val end = if (col == count) half else -half + 2f * half * col / count + sin(4f * col + row) * .067f
+                val w = end - z - .009f
+                val center = origin + Vec3(if (lower) -2.65f else -2.731f, y, (z + end) * .5f)
+                val tone = .76f + .16f * sin(col * 8f + row * 1.5f)
+                val material = if ((row + col) % 3 == 0) "stoneWarm" else "stone"
+                solid.addBox(center, .027f + .006f * sin(row + col * 3f), if (lower) .178f else .20f, w) { p, n ->
+                    intColor(material, p, n, tone, .4f)
+                }
+                val n = Vec3.RIGHT
+                val c = intColor(material, center, n, tone, .7f)
+                strokes.addSurfaceDab(center + Vec3.UP * .034f, n, Vec3.FORWARD, .018f,
+                    .061f, .87f * w, (row + col) % 3, c, c * 1.2f)
+                z = end
+            }
+        }
 
         // Hearthstone slab + wrought-iron andirons + crossed burning birch firewood logs + glowing ember bed!
         addPaintedBox(-2.46f, 0.055f, 0.0f, 1.12f, 0.09f, 2.18f, "stone", false, dabsCount = 34)
@@ -549,7 +647,7 @@ object AuroraCabinBuilder {
         }
 
         // =================== MASTERPIECE FRAMED MINIATURE AURORA PAINTING ABOVE MANTEL ===================
-        val artX = -2.62f
+        val artX = -2.604f
         val artY = 2.16f
         val artW = 0.94f // along Z
         val artH = 0.60f // along Y
@@ -575,8 +673,8 @@ object AuroraCabinBuilder {
         // 1) Swirling Starry Night impasto sky & golden moon inside the miniature painting
         repeat(42) { k ->
             val u = (k + 0.5f) / 42f
-            val lz = (u - 0.5f) * artW * 0.90f
-            val ly = artY + artH * (0.08f + 0.36f * rng.nextFloat())
+            val lz = (u - 0.5f) * artW * .84f
+            val ly = artY + artH * (0.08f + .30f * rng.nextFloat())
             val swirlAng = sin(u * TAU * 1.4f) * 0.55f
             val dir = Vec3(0f, sin(swirlAng), cos(swirlAng)).normalized()
             val skyC = Rgb(0.05f, 0.12f, 0.28f).mix(Rgb(0.11f, 0.24f, 0.44f), rng.nextFloat())
@@ -662,50 +760,137 @@ object AuroraCabinBuilder {
         }
 
         // =================== WOODEN PAINTER'S EASEL + UNFINISHED AURORA CANVAS + PALETTE (NW Atelier!) ===================
-        val easelBase = Vec3(-1.35f, 0.03f, -1.48f)
-        val easelYaw = 0.92f // angled invitingly toward inside viewpoint & catching warm hearth firelight!
+        val frame = terrain.easel
+        val easelBase = CanvasFrame.BASE
+        val easelYaw = CanvasFrame.YAW // angled invitingly toward inside viewpoint & catching warm hearth firelight!
         val eq = Quat.fromYaw(easelYaw)
         fun ePt(lx: Float, ly: Float, lz: Float) = easelBase + eq.rotate(Vec3(lx, ly, lz))
         // A-frame wooden legs (2 front splayed legs + 1 rear support tripod leg + horizontal shelf)
-        addPaintedBeam(ePt(-0.34f, 0.0f, 0.12f), ePt(-0.07f, 1.82f, -0.08f), 0.024f, "wood", tone = 0.94f, dabs = 10)
-        addPaintedBeam(ePt(0.34f, 0.0f, 0.12f), ePt(0.07f, 1.82f, -0.08f), 0.024f, "wood", tone = 0.94f, dabs = 10)
+        addPaintedBeam(ePt(-0.34f, 0.0f, 0.12f), ePt(-0.07f, 2.04f, -0.12f), 0.024f, "wood", tone = 0.94f, dabs = 10)
+        addPaintedBeam(ePt(0.34f, 0.0f, 0.12f), ePt(0.07f, 2.04f, -0.12f), 0.024f, "wood", tone = 0.94f, dabs = 10)
         addPaintedBeam(ePt(0.0f, 0.0f, -0.52f), ePt(0.0f, 1.72f, -0.10f), 0.022f, "wood", tone = 0.86f, dabs = 10)
-        addPaintedBeam(ePt(-0.46f, 0.94f, 0.06f), ePt(0.46f, 0.94f, 0.06f), 0.026f, "wood", tone = 0.96f, dabs = 8)
-        addPaintedBox(ePt(0f, 0.95f, 0.10f).x, ePt(0f, 0.95f, 0.10f).y, ePt(0f, 0.95f, 0.10f).z, 0.92f, 0.035f, 0.11f, "wood", false, dabsCount = 10, rotY = easelYaw)
+        addPaintedBeam(ePt(-0.46f, 1.40f, 0.02f), ePt(0.46f, 1.40f, 0.02f), 0.026f, "wood", tone = 0.96f, dabs = 8)
+        addPaintedBox(ePt(0f, 1.387f, 0.08f).x, ePt(0f, 1.387f, 0.08f).y, ePt(0f, 1.387f, 0.08f).z, 0.92f, 0.035f, 0.11f, "wood", false, dabsCount = 10, rotY = easelYaw)
         // Stretched linen oil canvas resting on the easel ledge (tilted gently back ~6 degrees)
-        val cCenter = ePt(0f, 1.32f, 0.04f)
-        val cRight = eq.rotate(Vec3(1f, 0f, 0f)).normalized()
-        val cUp = eq.rotate(Vec3(0f, 0.994f, -0.11f)).normalized()
-        val cNrm = eq.rotate(Vec3(0f, 0.11f, 0.994f)).normalized()
-        val cw = 0.82f; val ch = 0.62f
+        val cRight = frame.right
+        val cUp = frame.up
+        val cNrm = frame.normal
+        val cw = CanvasFrame.WIDTH
+        val ch = CanvasFrame.HEIGHT
         run {
-            val baseW = origin + cCenter
-            val c0 = baseW - cRight * (cw * 0.5f) - cUp * (ch * 0.5f)
-            val c1 = baseW + cRight * (cw * 0.5f) - cUp * (ch * 0.5f)
-            val c2 = baseW + cRight * (cw * 0.5f) + cUp * (ch * 0.5f)
-            val c3 = baseW - cRight * (cw * 0.5f) + cUp * (ch * 0.5f)
-            val lin = intColor("linen", baseW, cNrm, 0.98f, 0.5f)
-            val i0 = solid.addVertex(c0.x, c0.y, c0.z, cNrm.x, cNrm.y, cNrm.z, 0f, 0f, lin)
-            val i1 = solid.addVertex(c1.x, c1.y, c1.z, cNrm.x, cNrm.y, cNrm.z, 1f, 0f, lin)
-            val i2 = solid.addVertex(c2.x, c2.y, c2.z, cNrm.x, cNrm.y, cNrm.z, 1f, 1f, lin)
-            val i3 = solid.addVertex(c3.x, c3.y, c3.z, cNrm.x, cNrm.y, cNrm.z, 0f, 1f, lin)
-            solid.addQuadIndices(i0, i1, i2, i3)
-            // Back wooden stretcher bar edge
-            addPaintedBox(cCenter.x - cNrm.x * 0.02f, cCenter.y - cNrm.y * 0.02f, cCenter.z - cNrm.z * 0.02f, cw + 0.03f, ch + 0.03f, 0.026f, "wood", false, dabsCount = 8, rotY = easelYaw)
-            // Unfinished Aurora oil-painting strokes (raw warm linen peeking around the bottom-right corner!)
-            repeat(52) { k ->
-                val u = rng.nextFloat() * 0.92f - 0.46f
-                val v = rng.nextFloat() * 0.88f - 0.44f
-                if (u > 0.20f && v < -0.14f) return@repeat // deliberately unfinished raw linen corner!
-                val wp = baseW + cRight * (u * cw) + cUp * (v * ch) + cNrm * 0.012f
-                val strokeCol = when {
-                    v > 0.14f && abs(v - 0.24f - sin(u * 5f) * 0.10f) < 0.13f -> Rgb(0.14f, 0.88f, 0.56f).mix(Rgb(0.56f, 0.30f, 0.86f), (v - 0.12f) * 2.5f)
-                    v > 0.06f -> Rgb(0.06f, 0.14f, 0.32f).mix(Rgb(0.12f, 0.26f, 0.46f), rng.nextFloat())
-                    v > -0.12f -> Rgb(0.16f, 0.24f, 0.40f).mix(Rgb(0.52f, 0.74f, 0.84f), rng.nextFloat())
-                    else -> Rgb(0.42f, 0.68f, 0.80f).mix(Rgb(0.96f, 0.72f, 0.28f), max(0f, 1f - abs(u + 0.10f) * 3.5f))
+            solid.addBox(frame.point(0f, 0f, CanvasFrame.BACK), cw + .034f, ch + .034f,
+                CanvasFrame.THICKNESS, rotation = frame.pose) { wp, wn ->
+                intColor("wood", wp, wn, .84f + .10f * sin(frame.local(wp).y * 162f), .4f)
+            }
+            // Fine crossed flax yarns over a warmer, fire-facing left selvedge.
+            solid.addBox(frame.point(0f, 0f, -.0025f), cw, ch, .005f, rotation = frame.pose) { wp, _ ->
+                Rgb(.79f, .62f, .42f) * (.94f - .18f * frame.local(wp).x)
+            }
+            for (i in -98..98) {
+                val x = i * .0041f
+                strokes.addDab(frame.point(x, 0f, .00035f), cUp, cRight, cNrm, .0017f, ch, 6,
+                    Rgb(.94f, .80f, .57f), Rgb(.66f, .50f, .32f))
+            }
+            for (i in -70..70) {
+                strokes.addDab(frame.point(0f, i * .0043f, .00062f), cRight, cUp, cNrm,
+                    .0015f, cw, 6, Rgb(.66f, .49f, .31f), Rgb(.91f, .74f, .52f))
+            }
+            // Turned copper lip and rivets, separate from the matt wood and canvas.
+            val copper = Rgb(.66f, .32f, .13f)
+            for (sign in intArrayOf(-1, 1)) {
+                val y = sign * .318f
+                solid.addBox(frame.point(0f, y, -.002f), cw + .026f, .011f, .009f, rotation = frame.pose) { _, n ->
+                    copper * (1.05f + .27f * n.y)
                 }
-                val dir = (cRight * cos(u * 2.4f) + cUp * sin(u * 2.4f)).normalized()
-                strokes.addSurfaceDab(wp, cNrm, dir, 0.004f + 0.003f * rng.nextFloat(), 0.068f, 0.15f, k % 5, strokeCol, (strokeCol * 1.22f).clamp01Rgb())
+                for (x in listOf(-.396f, .396f)) {
+                    solid.addSphere(frame.point(x, y, .002f), .006f, 5, 8) { _, n ->
+                        copper.mix(Rgb(1f, .87f, .58f), max(0f, n.dot(cNrm + cUp * .6f)).pow(6))
+                    }
+                }
+            }
+            // A shallow double-well shelf with a gold pool and a turquoise undo medallion.
+            solid.addBox(frame.point(0f, -.375f, .012f), .84f, .118f, .042f, rotation = frame.pose) { p, _ ->
+                Rgb(.43f, .21f, .098f) * (.94f + .17f * sin(frame.local(p).y * 163f))
+            }
+            for (p in listOf(frame.gold, frame.undo)) {
+                val color = if (p == frame.gold) Rgb(1f, .65f, .065f) else Rgb(.12f, .68f, .61f)
+                solid.addSphere(p, .045f, 10, 16) { _, n ->
+                    color.mix(Rgb(1f, .96f, .72f), max(0f, n.dot((cNrm + cUp - cRight).normalized())).pow(10)) *
+                        (.84f + n.y * .3f)
+                }
+            }
+            // Unfinished Aurora oil-painting strokes (raw warm linen peeking around the bottom-right corner!)
+            val brush = LcgRng(197L)
+            fun paint(x: Float, y: Float, angle: Float, w: Float, len: Float, layer: Float, color: Rgb, cell: Int) {
+                val dir = (cRight * cos(angle) + cUp * sin(angle)).normalized()
+                val dx = abs(cos(angle)) * len + abs(sin(angle)) * w
+                val dy = abs(sin(angle)) * len + abs(cos(angle)) * w
+                if (abs(x) + dx * .5f > .403f || abs(y) + dy * .5f > .303f) return
+                val depth = layer + .00034f * brush.nextFloat()
+                val tint = color * (.83f + .30f * brush.nextFloat())
+                strokes.addSurfaceDab(frame.point(x, y), cNrm, dir, depth, w, len, cell, tint * .86f, tint * 1.18f)
+                if (brush.nextFloat() < .25f) {
+                    val start = frame.point(x, y, depth) - dir * (len * .32f)
+                    solid.addTube(listOf(start, start + dir * (len * .29f) + cUp * .002f, start + dir * (len * .61f)),
+                        listOf(.0003f, .0014f, .0002f), 5) { _, n, _, _ ->
+                        tint * (.93f + n.y * .38f - n.dot(cRight) * .15f)
+                    }
+                }
+            }
+            // Deep transparent-looking washes below broken cobalt and vermilion knife marks.
+            for (side in 0..1) {
+                val x = if (side == 0) -.2f else .2f
+                val y = if (side == 0) 0f else .145f
+                solid.addBox(frame.point(x, y, .0008f), .40f, if (side == 0) .60f else .31f, .0003f,
+                    rotation = frame.pose) { p, _ ->
+                    Rgb(.028f, .063f, .17f).mix(Rgb(.17f, .46f, .56f), .45f - frame.local(p).y * 1.6f)
+                }
+            }
+            repeat(500) {
+                val x = brush.nextFloat() * .71f - .355f
+                val y = brush.nextFloat() * .55f - .275f
+                if (x > -.04f && y < .012f) return@repeat
+                val col = if (y > -.02f) Rgb(.063f, .16f, .31f) else Rgb(.16f, .34f, .42f)
+                paint(x, y, .34f * sin(x * 9f + y * 13f), .025f + brush.nextFloat() * .03f, .094f, .0011f, col, it % 4)
+            }
+            for (i in 0..116) {
+                val x = i / 150f - .384f
+                val y = .145f + .043f * sin(x * 11f) + .018f * sin(x * 29f)
+                val c = Rgb(.09f, .94f, .64f).mix(Rgb(.75f, .50f, .97f), .35f + .32f * sin(x * 7f))
+                paint(x, y, 1.34f + .20f * sin(x * 22f), .018f, .041f + brush.nextFloat() * .11f, .0019f, c, 3)
+                val crest = .025f + .055f * sin(x * 17f) - .03f * abs(sin(x * 27f))
+                if (x < -.03f || crest >= .012f) {
+                    paint(x, crest, .56f * cos(x * 17f), .038f, .042f, .0025f, Rgb(.50f, .74f, .84f), 1)
+                }
+            }
+            for (i in 0..18) {
+                val x = -.365f + .018f * i
+                val y = -.173f + .046f * sin(i * .47f)
+                val h = .06f + .125f * brush.nextFloat()
+                for (j in 0..6) {
+                    paint(x, y + j * h / 7f, .16f, .031f, (.09f - j * .011f),
+                        .003f + j * .00005f, Rgb(.018f, .085f, .112f), 7)
+                }
+            }
+            // A dry teal underwash feathers into linen at the missing river.
+            // Short guide grooves echo the direction of the three gold strokes.
+            val ground = Rgb(.20f, .32f, .37f)
+            for (j in 0..56) {
+                val y = -.018f - j * .0049f
+                val reach = .025f + .06f * (.5f + .5f * sin(43f * y + cos(y * 84f)))
+                paint(.016f, y, .11f, .011f, reach + .076f, .001f, ground, j % 3)
+                paint(.373f, y, -.19f, .012f, .049f, .001f, ground, j % 3)
+            }
+            for (row in 0..2) for (i in 0..31) {
+                val t = i / 31f
+                val x = .038f + t * .308f
+                val y = -.079f - .077f * row + .022f * sin(5.2f * t + row * .44f)
+                val tint = if (i % 3 == 0) Rgb(.90f, .74f, .50f) else Rgb(.57f, .43f, .27f)
+                strokes.addSurfaceDab(frame.point(x, y), cNrm, cRight, .00089f,
+                    .005f, .011f, 1, tint, tint * 1.07f)
+            }
+            solid.addSphere(frame.point(.231f, .236f, .002f), .019f, 8, 12) { _, n ->
+                Rgb(1f, .84f, .52f) * (.92f + .18f * n.y)
             }
         }
         // Wooden painter's side stool holding the oval palette with 7 raised oil pigment daubs + brush jar!

@@ -21,7 +21,9 @@ import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
 import com.riba2534.crimsonloong.core.DEG2RAD
 import com.riba2534.crimsonloong.core.DragonPose
-import com.riba2534.crimsonloong.core.ProceduralWonderTextures
+import com.riba2534.crimsonloong.core.DragonDetail
+import com.riba2534.crimsonloong.core.Whisker
+import com.riba2534.crimsonloong.core.SpineHistory
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.TAU
 import com.riba2534.crimsonloong.core.Vec3
@@ -39,7 +41,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Shared static SDF dragon meshes reused across both Crimson Loong and White Loong. */
+/** Shared procedural dragon meshes reused across both Crimson Loong and White Loong. */
 class DragonSharedMeshes(
     val headUp: MeshResource,
     val headJaw: MeshResource,
@@ -63,9 +65,9 @@ class DragonSharedMeshes(
 
 /**
  * Full ultra-HD dynamic dragon entity graph (Red Loong 172m / White Loong 150m):
- * - Zero-copy per-frame skinned dynamic RawMesh body tube (NS x NR) with 2K keeled scale PBR normals
+ * - Dynamic RawMesh body tube with raised scale rims and baked PBR normals
  * - Single batched dynamic RawMesh dorsal crest & tail plume (1 zero-copy buffer upload instead of 140 IPC calls -> 5x faster!)
- * - Sculpted 57k-tri SDF skull, articulated hinged jaw, glowing molten throat, slit-pupil eyes & eyelids
+ * - Lofted skull, articulated hinged jaw, glowing molten throat, slit-pupil eyes & eyelids
  * - Flaring gill frills, antlers, fangs, 270 instanced head/beard mane locks, 4 articulated talon legs & sweeping whiskers
  */
 class DynamicDragonRenderer(
@@ -78,7 +80,7 @@ class DynamicDragonRenderer(
 ) {
     private val tag = if (isRed) "red" else "white"
     private val scaleK = if (isRed) 1.0f else (150f / 172f)
-    private val hs = 2.75f * scaleK
+    private val whiskers = arrayOf(Whisker(1f), Whisker(-1f))
 
     val root: Entity = Entity().apply { setName("dragon_$tag") }
 
@@ -112,7 +114,7 @@ class DynamicDragonRenderer(
     // 4 sculpted legs
     private val legEntities: Array<Entity>
 
-    // Single dynamic RawMesh for dorsal crest & tail plume (108 crossed flame-lock quads = 864 verts!)
+    // Single dynamic RawMesh for dorsal crest & tail plume
     private class CrestSpec(
         val frac: Float,
         val phi: Float,
@@ -124,11 +126,15 @@ class DynamicDragonRenderer(
     private val crestMesh: MeshResource
     private val crestEntity: Entity
 
-    // Dynamic sweeping whiskers (2 ribbon meshes updated in world space)
+    // Round whiskers move with the snout in local space.
     private val whiskerMeshes: Array<MeshResource>
-    private val whiskerEntities: Array<Entity>
 
     // Pre-allocated scratch arrays for zero-GC per-frame skinning
+    private val skin = FloatArray((nSegs + 1) * (nRad + 1) * 10)
+    private val ringNX = FloatArray(nRad + 1)
+    private val ringNY = FloatArray(nRad + 1)
+    var skinUploads = 0
+        private set
     private val ringCos = FloatArray(nRad + 1)
     private val ringSin = FloatArray(nRad + 1)
     private val ringWy = FloatArray(nRad + 1)
@@ -143,8 +149,14 @@ class DynamicDragonRenderer(
     private var lastChargeVal = -1f
     private var lastGlowVal = -1f
     private var lastChargeRibbonVal = -1f
+    private val history = SpineHistory()
+    private var lastHeadTime = Float.NaN
     private var lastSkinnedTime = Float.NaN
     private var lastInteractiveActive = false
+    private var lastHeadScale = Float.NaN
+    private val lastLegScale = FloatArray(4) { Float.NaN }
+    private var lastUpperPitch = Float.NaN
+    private var lastLowerPitch = Float.NaN
 
     init {
         for (j in 0..nRad) {
@@ -156,7 +168,7 @@ class DynamicDragonRenderer(
             ringWy[j] = if (s > 0f) 1.07f + 0.08f * s * s * s * s else 0.90f
         }
 
-        // ---- PBR Materials (2K Albedo/Normal + 1K Metallic/Roughness/Emissive) ----
+        // ---- PBR Materials (Detailed colour/normal and filtered material channels) ----
         bodyMat = matFactory.createPbr(
             albedoPath = "textures/dragon_${tag}_body_albedo.png",
             normalPath = "textures/dragon_body_normal.png",
@@ -213,23 +225,30 @@ class DynamicDragonRenderer(
             roughness = 0.20f,
         )
         val gumMat = matFactory.createPbr(
-            baseColor = if (isRed) Color4(0.58f, 0.09f, 0.09f, 1f) else Color4(0.38f, 0.18f, 0.36f, 1f),
+            baseColor = if (isRed) Color4(0.17f, 0.015f, 0.008f, 1f) else Color4(0.38f, 0.18f, 0.36f, 1f),
             metallic = 0.02f,
-            roughness = 0.22f,
-            emissiveColor = if (isRed) Color4(0.28f, 0.04f, 0.02f, 1f) else Color4(0.10f, 0.14f, 0.24f, 1f),
+            roughness = 0.52f,
+            emissiveColor = if (isRed) Color4(0.04f, 0.005f, 0.004f, 1f) else Color4(0.10f, 0.14f, 0.24f, 1f),
         )
         val eyeMat = matFactory.createPbr(
             albedoPath = "textures/dragon_eye_${tag}.png",
             emissivePath = "textures/dragon_eye_${tag}.png",
-            emissiveColor = if (isRed) Color4(1.65f, 1.08f, 0.38f, 1f) else Color4(0.85f, 1.25f, 1.70f, 1f),
+            emissiveColor = if (isRed) Color4(0.85f, 0.48f, 0.13f, 1f) else Color4(0.30f, 0.68f, 0.98f, 1f),
             metallic = 0.0f,
             roughness = 0.05f,
             repeat = false,
         )
+        val cornea = matFactory.createPbr(
+            baseColor = Color4(0.80f, 0.93f, 1f, 1f),
+            roughness = 0.045f,
+            blending = BlendingMode.TRANSPARENT,
+            depthWrite = false,
+        ).apply { setOpacity(0.075f) }
         val lidMat = matFactory.createPbr(
-            baseColor = if (isRed) Color4(0.58f, 0.12f, 0.06f, 1f) else Color4(0.76f, 0.84f, 0.90f, 1f),
-            metallic = 0.14f,
-            roughness = 0.36f,
+            albedoPath = "textures/dragon_${tag}_head_albedo.png",
+            baseColor = Color4(0.75f, 0.67f, 0.61f, 1f),
+            metallic = 0.04f,
+            roughness = 0.48f,
         )
         frillMat = matFactory.createPbr(
             albedoPath = "textures/dragon_frill_${tag}.png",
@@ -260,7 +279,7 @@ class DynamicDragonRenderer(
             roughness = 0.24f,
             culling = MaterialCullingMode.NONE,
         )
-        val throatTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateThroatFurnace(isRed))
+        val throatTex = matFactory.procedural("throat_furnace_$tag")
         throatMat = matFactory.createUnlitWithTexture(
             texture = throatTex,
             baseColor = Color4(0.22f, 0.14f, 0.10f, 1f),
@@ -275,7 +294,7 @@ class DynamicDragonRenderer(
         bodyEntity = ModelEntity(bodyMesh, bodyMat).apply { setName("dragon_${tag}_body") }
         root.addChild(bodyEntity)
 
-        // ---- 2) Sculpted 57k-tri Head Hierarchy ----
+        // ---- 2) Articulated sculpted head ----
         headRoot = Entity().apply { setName("dragon_${tag}_headRoot") }
         val headInner = Entity().apply {
             setName("dragon_${tag}_headInner")
@@ -304,10 +323,17 @@ class DynamicDragonRenderer(
         fun makeEye(side: Float): Pair<Entity, Entity> {
             val eg = Entity().apply {
                 setName(if (side > 0) "eyeR" else "eyeL")
-                transform().setPosition(Vector3(side * 0.69f * 2.75f, 0.30f * 2.75f, 0.66f * 2.75f))
-                transform().setQuaternion(Quat.fromYaw(side * 0.34f).sdk())
+                // Local socket frame shared with forge.socket. Roll raises the outer corner.
+                transform().setPosition(Vector3(side * 1.74f, 0.90f, 1.68f))
+                transform().setQuaternion((Quat.fromYaw(side * 0.68f) *
+                    Quat.fromAxisAngle(Vec3.FORWARD, side * 0.21f)).sdk())
             }
             eg.addChild(ModelEntity(shared.eyeBall, eyeMat).apply { setName("ball") })
+            eg.addChild(ModelEntity(shared.eyeBall, cornea).apply {
+                setName("cornea")
+                transform().scaleVector = Vector3(0.92f, 0.92f, 1.008f)
+                transform().setPosition(Vector3(0f, 0f, 0.012f))
+            })
             val lu = ModelEntity(shared.lidU, lidMat).apply { setName("lidU") }
             val ll = ModelEntity(shared.lidL, lidMat).apply { setName("lidL") }
             eg.addChild(lu)
@@ -365,6 +391,12 @@ class DynamicDragonRenderer(
             val phi = (PI * 0.5).toFloat() + (rnd.nextFloat() - 0.5f) * (0.34f + tail * 2.1f)
             val lean = 0.62f + rnd.nextFloat() * 0.42f + tail * 0.55f
             specs.add(CrestSpec(frac, phi, len, w, lean))
+            if (a < 18f) {
+                val spread = 0.82f * (1f - sm(4f, 20f, a))
+                for (side in intArrayOf(-1, 1)) {
+                    specs.add(CrestSpec(frac, phi + side * spread, len * (0.32f + spread * 0.63f), w * 0.72f, lean + 0.54f))
+                }
+            }
             a += if (tail > 0.3f) 1.05f else 1.55f
         }
         crestSpecs = specs
@@ -374,17 +406,15 @@ class DynamicDragonRenderer(
 
         // ---- 5) Two Dynamic Flowing Golden/Silver Whiskers ----
         whiskerMeshes = Array(2) { wi ->
-            matFactory.track(createDynamicWhiskerMesh(14, "dragon_${tag}_whisker_$wi"))
+            matFactory.track(createDynamicWhiskerMesh(Whisker.SEGMENTS, "dragon_${tag}_whisker_$wi"))
         }
-        whiskerEntities = Array(2) { wi ->
+        repeat(2) { wi ->
             ModelEntity(whiskerMeshes[wi], whiskerMat).apply { setName("dragon_${tag}_whisker_$wi") }
-                .also { root.addChild(it) }
+                .also { headInner.addChild(it) }
         }
 
         // ---- 6) Traveling Dorsal-Neck Charging Energy Ribbon (ADD, idle-disabled for 0 cost) ----
-        val chargeTex = matFactory.createProceduralTexture(
-            if (isRed) ProceduralWonderTextures.generateFlameScroll() else ProceduralWonderTextures.generateFrostScroll(),
-        )
+        val chargeTex = matFactory.procedural(if (isRed) "flame_scroll" else "frost_scroll")
         chargeSpineMat = matFactory.createUnlitWithTexture(
             texture = chargeTex,
             baseColor = Color4(0f, 0f, 0f, 1f),
@@ -408,6 +438,7 @@ class DynamicDragonRenderer(
         interactiveBoost: Float = 0f,
         wallTime: Float = time,
         gazeActive: Boolean = false,
+        eye: Vec3,
     ) {
         val show = pose.isVisible
         if (show != visible) {
@@ -416,20 +447,24 @@ class DynamicDragonRenderer(
         }
         if (!show) return
 
-        // Decouple heavy body/crest vertex skinning from lightweight head/gaze/roar updates so paused interaction stays 90Hz zero-overhead
-        val needBodySkin = lastSkinnedTime != time
+        // A held distant update must catch up if the viewer pauses on that exact time.
+        val changed = time != lastHeadTime
+        val skip = changed && history.canHold(pose, eye, abs(time - lastSkinnedTime))
+        val needBodySkin = time != lastSkinnedTime && !skip
         val interactiveNow = interactiveBoost > 0.004f || gazeActive
-        val needHeadUpdate = needBodySkin || interactiveNow || lastInteractiveActive
-        if (!needHeadUpdate) return
+        if (!changed && !needBodySkin && !interactiveNow && !lastInteractiveActive) return
+        lastHeadTime = time
         lastInteractiveActive = interactiveNow
 
         if (needBodySkin) {
             lastSkinnedTime = time
+            history.record(pose)
             // 1) Evaluate smooth Catmull-Rom spine from 48 exact baked knots
             pose.evaluateSpine(nSegs, spC, spT, spN, spB, spR)
 
-            // 2) Zero-copy GPU vertex buffer skinning (POS + NOR + TANGENT)
-            bodyMesh.updateRawMeshVertexBuffer(0) { dst ->
+            // Bulk write only the dynamic stream. UV and colours stay resident.
+            skinUploads++
+            run {
                 var off = 0
                 for (i in 0..nSegs) {
                     val k = i * 3
@@ -437,30 +472,29 @@ class DynamicDragonRenderer(
                     val tx = spT[k]; val ty = spT[k + 1]; val tz = spT[k + 2]
                     val ux = spN[k]; val uy = spN[k + 1]; val uz = spN[k + 2]
                     val bx = spB[k]; val by = spB[k + 1]; val bz = spB[k + 2]
+                    spR[i] *= DragonDetail.mantle(bodyLen * i / nSegs)
                     val r = spR[i]
                     for (j in 0..nRad) {
                         val c = ringCos[j]; val s = ringSin[j]; val wy = ringWy[j]
                         val dx = c * bx + s * ux * wy
                         val dy = c * by + s * uy * wy
                         val dz = c * bz + s * uz * wy
-                        dst.putFloat(off, cx + dx * r)
-                        dst.putFloat(off + 4, cy + dy * r)
-                        dst.putFloat(off + 8, cz + dz * r)
-                        val mx = c * bx + s * ux / wy
-                        val my = c * by + s * uy / wy
-                        val mz = c * bz + s * uz / wy
-                        val invL = 1f / sqrt(mx * mx + my * my + mz * mz).coerceAtLeast(1e-5f)
-                        dst.putFloat(off + 12, mx * invL)
-                        dst.putFloat(off + 16, my * invL)
-                        dst.putFloat(off + 20, mz * invL)
-                        dst.putFloat(off + 24, tx)
-                        dst.putFloat(off + 28, ty)
-                        dst.putFloat(off + 32, tz)
-                        dst.putFloat(off + 36, -1f)
-                        off += 40
+                        skin[off++] = cx + dx * r
+                        skin[off++] = cy + dy * r
+                        skin[off++] = cz + dz * r
+                        skin[off++] = ringNX[j] * bx + ringNY[j] * ux
+                        skin[off++] = ringNX[j] * by + ringNY[j] * uy
+                        skin[off++] = ringNX[j] * bz + ringNY[j] * uz
+                        skin[off++] = tx
+                        skin[off++] = ty
+                        skin[off++] = tz
+                        skin[off++] = -1f
                     }
                 }
-                true
+                bodyMesh.updateRawMeshVertexBuffer(0) { dst ->
+                    dst.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(skin)
+                    true
+                }
             }
         }
 
@@ -472,20 +506,29 @@ class DynamicDragonRenderer(
                 setPosition(pose.headPos.sdk())
                 setQuaternion(pose.headQuat.sdk())
                 val sc = pose.headScale
-                scaleVector = Vector3(sc, sc, sc)
+                if (sc != lastHeadScale) {
+                    scaleVector = Vector3(sc, sc, sc)
+                    lastHeadScale = sc
+                }
             }
             jawRoot.transform().setQuaternion(Quat.fromAxisAngle(Vec3.RIGHT, pose.jaw * 0.66f).sdk())
 
             val snarl = clamp(max(pose.charge, 0.55f * pose.roar), 0f, 1f)
             val shut = clamp(pose.lid, 0f, 1f)
-            val upPitch = lerp(-34f * DEG2RAD, 54f * DEG2RAD, clamp(0.34f + 0.24f * snarl + shut))
-            val loPitch = -0.06f - 0.24f * snarl - 0.08f * shut
-            val upQ = Quat.fromAxisAngle(Vec3.RIGHT, upPitch).sdk()
-            val loQ = Quat.fromAxisAngle(Vec3.RIGHT, loPitch).sdk()
-            lidLUpper.transform().setQuaternion(upQ)
-            lidRUpper.transform().setQuaternion(upQ)
-            lidLLower.transform().setQuaternion(loQ)
-            lidRLower.transform().setQuaternion(loQ)
+            val upPitch = lerp(-0.39f + 0.12f * snarl, 0.16f, shut)
+            val loPitch = lerp(0.30f - 0.055f * snarl, -0.09f, shut)
+            if (upPitch != lastUpperPitch) {
+                val upQ = Quat.fromAxisAngle(Vec3.RIGHT, upPitch).sdk()
+                lidLUpper.transform().setQuaternion(upQ)
+                lidRUpper.transform().setQuaternion(upQ)
+                lastUpperPitch = upPitch
+            }
+            if (loPitch != lastLowerPitch) {
+                val loQ = Quat.fromAxisAngle(Vec3.RIGHT, loPitch).sdk()
+                lidLLower.transform().setQuaternion(loQ)
+                lidRLower.transform().setQuaternion(loQ)
+                lastLowerPitch = loPitch
+            }
 
             val flow = sm(3f, 26f, pose.speed)
             val flare = 0.62f + 0.45f * snarl + 0.05f * sin(wallTime * 2.3f) - 0.16f * flow
@@ -556,17 +599,20 @@ class DynamicDragonRenderer(
                     le.transform().apply {
                         setPosition(lp.pos.sdk())
                         setQuaternion(lp.quat.sdk())
-                        scaleVector = Vector3(lp.scale, lp.scale, lp.scale)
+                        if (lp.scale != lastLegScale[li]) {
+                            scaleVector = Vector3(lp.scale, lp.scale, lp.scale)
+                            lastLegScale[li] = lp.scale
+                        }
                     }
                 }
             }
 
-            // 5) Single zero-copy buffer update for ALL dorsal crest & tail plume locks!
+            // 5) Single buffer update for ALL dorsal crest & tail plume locks!
             updateCrestMesh()
         }
 
         // 6) Flowing golden/silver whiskers anchored to snout
-        updateWhiskers(pose, wallTime, hVisible)
+        if (hVisible && (needBodySkin || interactiveNow)) updateWhiskers(wallTime)
 
         // 7) Traveling dorsal-neck charging energy flow (runs even while paused when charging!)
         updateChargeSpine(pose, wallTime)
@@ -661,7 +707,7 @@ class DynamicDragonRenderer(
                     dst.putFloat(off + 12, nx); dst.putFloat(off + 16, ny); dst.putFloat(off + 20, nz); off += 24
                     dst.putFloat(off, px + sx * hw); dst.putFloat(off + 4, py + sy * hw); dst.putFloat(off + 8, pz + sz * hw)
                     dst.putFloat(off + 12, nx); dst.putFloat(off + 16, ny); dst.putFloat(off + 20, nz); off += 24
-                    dst.putFloat(off, tipX - sx * hw * 0.55f); dst.putFloat(off + 4, tipY - sy * hw * 0.55f); dst.putFloat(off + 8, tipZ - sz * hw * 0.55f)
+                    dst.putFloat(off, tipX - sx * hw * 0.16f); dst.putFloat(off + 4, tipY - sy * hw * 0.55f); dst.putFloat(off + 8, tipZ - sz * hw * 0.55f)
                     dst.putFloat(off + 12, nx); dst.putFloat(off + 16, ny); dst.putFloat(off + 20, nz); off += 24
                     dst.putFloat(off, tipX + sx * hw * 0.55f); dst.putFloat(off + 4, tipY + sy * hw * 0.55f); dst.putFloat(off + 8, tipZ + sz * hw * 0.55f)
                     dst.putFloat(off + 12, nx); dst.putFloat(off + 16, ny); dst.putFloat(off + 20, nz); off += 24
@@ -673,39 +719,11 @@ class DynamicDragonRenderer(
         }
     }
 
-    private fun updateWhiskers(pose: DragonPose, time: Float, show: Boolean) {
-        val fwd = pose.headForward()
-        val up = pose.headUp()
-        val right = up.cross(fwd).normalized(Vec3.RIGHT)
-        val nSeg = 14
-        val wLen = 9.5f * scaleK * pose.headScale
-        for (wi in 0 until 2) {
-            val sgn = if (wi == 0) 1f else -1f
-            if (whiskerEntities[wi].selfEnabled != show) whiskerEntities[wi].enabled = show
-            if (!show) continue
-            val rootLocal = Vec3(sgn * 0.42f * hs * pose.headScale, -0.18f * hs * pose.headScale, 2.38f * hs * pose.headScale)
-            val rootW = pose.headPos + pose.headQuat.rotate(rootLocal)
-            whiskerMeshes[wi].updateRawMeshVertexBuffer(0) { dst ->
-                var off = 0
-                for (i in 0..nSeg) {
-                    val f = i.toFloat() / nSeg
-                    val sweepOut = sin(f * PI.toFloat() * 0.72f) * 3.8f * scaleK * sgn
-                    val sweepBack = -(f * f) * wLen * 0.85f + sin(f * PI.toFloat()) * 1.4f * scaleK
-                    val waveY = -sin(f * PI.toFloat() * 0.8f) * 2.2f * scaleK +
-                        sin(time * 4.2f - f * 5.5f + sgn) * (0.35f + 1.15f * f) * scaleK
-                    val waveX = cos(time * 3.1f - f * 4.8f + wi) * 0.75f * f * scaleK
-                    val p = rootW + right * (sweepOut + waveX) + fwd * sweepBack + up * waveY
-                    val hw = (0.14f * (1f - 0.86f * f.pow(0.75f)) + 0.018f) * scaleK
-                    val sideOff = up * hw
-                    val pA = p - sideOff
-                    val pB = p + sideOff
-                    dst.putFloat(off, pA.x); dst.putFloat(off + 4, pA.y); dst.putFloat(off + 8, pA.z)
-                    dst.putFloat(off + 12, right.x); dst.putFloat(off + 16, right.y); dst.putFloat(off + 20, right.z)
-                    off += 24
-                    dst.putFloat(off, pB.x); dst.putFloat(off + 4, pB.y); dst.putFloat(off + 8, pB.z)
-                    dst.putFloat(off + 12, right.x); dst.putFloat(off + 16, right.y); dst.putFloat(off + 20, right.z)
-                    off += 24
-                }
+    private fun updateWhiskers(time: Float) {
+        for (i in whiskers.indices) {
+            whiskers[i].bend(time)
+            whiskerMeshes[i].updateRawMeshVertexBuffer(0) { dst ->
+                dst.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(whiskers[i].vertices)
                 true
             }
         }
@@ -891,19 +909,20 @@ class DynamicDragonRenderer(
         }
 
         private fun createDynamicWhiskerMesh(nSeg: Int, name: String): MeshResource {
-            val nv = (nSeg + 1) * 2
-            val ni = nSeg * 6
+            val sides = Whisker.SIDES
+            val nv = (nSeg + 1) * sides
+            val ni = nSeg * sides * 6
             val staticBytes = ByteBuffer.allocate(nv * 12).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0..nSeg) {
-                val f = i.toFloat() / nSeg
-                staticBytes.putFloat(0f).putFloat(f).putInt(-1)
-                staticBytes.putFloat(1f).putFloat(f).putInt(-1)
-            }
             val idx = ByteBuffer.allocate(ni * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until nSeg) {
-                val a = i * 2; val b = a + 1; val c = a + 2; val d = a + 3
-                idx.putShort(a.toShort()).putShort(b.toShort()).putShort(c.toShort())
-                idx.putShort(b.toShort()).putShort(d.toShort()).putShort(c.toShort())
+            for (i in 0..nSeg) {
+                for (j in 0 until sides) {
+                    staticBytes.putFloat(j.toFloat() / sides).putFloat(i.toFloat() / nSeg).putInt(-1)
+                    if (i == nSeg) continue
+                    val a = i * sides + j
+                    val b = i * sides + (j + 1) % sides
+                    idx.putShort(a.toShort()).putShort(b.toShort()).putShort((a + sides).toShort())
+                    idx.putShort(b.toShort()).putShort((b + sides).toShort()).putShort((a + sides).toShort())
+                }
             }
             return RawMeshDescriptorBuilder().use { b ->
                 b.isDynamic(true)

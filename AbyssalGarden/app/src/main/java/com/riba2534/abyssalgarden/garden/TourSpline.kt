@@ -11,7 +11,7 @@ data class TourPose(
 )
 
 /**
- * Exact 25-control-point Catmull-Rom scenic tour spline (`jt` in app.pretty.js)
+ * Adapted 25-control-point Catmull-Rom scenic tour spline (`jt` in app.pretty.js)
  * with arc-length reparameterization (`y0`) and 60-second loop cadence (`Ds = 60`).
  */
 class TourSpline {
@@ -27,7 +27,7 @@ class TourSpline {
             9f, -40.5f, 18f, 17f, -37f, 42f,
             22f, -39.2f, 40f, 48f, -36f, 45f,
             38f, -39.2f, 46f, 57f, -27f, 18f,
-            50f, -40.4f, 35f, 58f, -24f, 8f,
+            50f, -36.4f, 35f, 58f, -24f, 8f,
             55f, -39f, 20f, 60f, -18f, -10f,
             58f, -34f, -12f, 40f, -26f, -60f,
             50f, -30f, -44f, 10f, -26f, -80f,
@@ -53,6 +53,7 @@ class TourSpline {
     }
 
     private val arcLut = FloatArray(LUT_SIZE + 1)
+    private val heading = FloatArray(LUT_SIZE + 1)
 
     init {
         val cumLen = FloatArray(ARC_SAMPLES + 1)
@@ -71,6 +72,10 @@ class TourSpline {
             val denom = max(cumLen[s + 1] - cumLen[s], 1e-6f)
             val frac = (target - cumLen[s]) / denom
             arcLut[i] = ((s + frac) / ARC_SAMPLES) * (COUNT - 1)
+            val desired = evalRaw(arcLut[i]).yaw
+            val prevYaw = heading[max(0, i-1)]
+            val limit = 0.46f * DURATION_SEC / LUT_SIZE
+            heading[i] = if (i == 0) desired else prevYaw + wrapAngle(desired-prevYaw).coerceIn(-limit, limit)
         }
     }
 
@@ -108,11 +113,17 @@ class TourSpline {
         val period = DURATION_SEC * 2f
         val mod = ((elapsedSec % period) + period) % period
         val norm = if (mod <= DURATION_SEC) mod / DURATION_SEC else (period - mod) / DURATION_SEC
-        val eased = norm * norm * (3f - 2f * norm) * 0.25f + norm * 0.75f
+        // Constant arc speed between three-second acceleration and braking ramps.
+        val r = 3f / DURATION_SEC
+        val eased = when {
+            norm < r -> norm * norm / (2*r)
+            norm > 1-r -> 1-r - (1-norm)*(1-norm)/(2*r)
+            else -> norm - r/2
+        } / (1-r)
         val scaled = eased * LUT_SIZE
         val idx = min(floor(scaled).toInt(), LUT_SIZE - 1)
         val frac = scaled - idx
         val u = arcLut[idx] + (arcLut[idx + 1] - arcLut[idx]) * frac
-        return evalRaw(u)
+        return evalRaw(u).copy(yaw = wrapAngle(lerp(heading[idx], heading[idx+1], frac)))
     }
 }

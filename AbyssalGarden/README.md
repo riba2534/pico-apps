@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/riba2534/pico-apps/releases/download/v1.0.0/AbyssalGarden-v1.0.0-debug.apk"><img src="https://img.shields.io/badge/Download-AbyssalGarden%20v1.0.0%20APK-0EA5E9?style=for-the-badge" alt="Download APK" /></a>
+  <a href="https://github.com/riba2534/pico-apps/releases"><img src="https://img.shields.io/badge/Download-AbyssalGarden%20APK-0EA5E9?style=for-the-badge" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/Stage-Full%20Immersive-6366F1?style=for-the-badge" alt="Full Stage" />
   <img src="https://img.shields.io/badge/Spatial_SDK-6.3.4-00A8E8?style=for-the-badge" alt="Spatial SDK 6.3.4" />
   <a href="../README.md"><img src="https://img.shields.io/badge/Back-pico--apps-1E293B?style=for-the-badge" alt="Back to pico-apps" /></a>
@@ -21,20 +21,25 @@
 
 ## 这是什么
 
-**AbyssalGarden** 是面向 PICO Space Pro（4160×2176，Full Stage）重构的立体深海奇观应用，视觉灵感源自开源 WebGPU 体验 [Abyssal Garden](https://noniv.github.io/abyssal-garden/)，并扩展为全尺度 6DoF 沉浸式海底生态世界。
+深海花园是 PICO Space Pro 的全沉浸潜游应用。世界按米建模，玩家可以绕过珊瑚、靠近水母、从水下进入沉船，也可以跟随一条 28 米长的鲸寻找共鸣舱。头显的六自由度追踪保留了侧身、前倾和蹲低的自然视差。
 
-进入场景后，你置身于 256×60×256 的 3D 峡谷地形之中：抬头可见透过斯涅尔之窗（Snell's Window）斜射的 60 道羽化丁达尔光束，28 米深海幽灵巨鲸携发光星图神经纹路从头顶缓缓巡游；脚下是牢牢扎根海床的巨型海带林、38 只精修发光水母、1,440 条趋光鱼群、6 只滑翔蝠鲼、7 处金青色热液荧光喷口与古老沉船。
+### 鲸歌寻舱
 
-### 核心特性
+1. 在主菜单选择「鲸歌寻舱」或「单手寻舱」。从鲸尾圣殿发射声呐，等待沉船的方位回声。
+2. 根据面板方向和深度提示移动到水母亮带，再次探测。两个测点至少相隔 3 米，原地连发不能定位。可选「自动跟游」，游动摇杆或按「手动接管」即恢复自由游动。
+3. 鲸歌回应后，沿水路绕开峡谷壁，从两盏灯之间游入船舱。听完三声示范后，按三盏铜灯的顺序和节奏回奏。下方单环亮起时用左扳机答低音，上方双环亮起时用右扳机答高音。单手模式可用任一扳机或 A 键按节奏回答。
+4. 顺序或节奏出错时只重播舱内示范。成功后可回到鲸尾看鱼群和珊瑚的变化、再玩一轮或选择「自由探索」。打开菜单会暂停跟游，换机位或开始巡游会退出未完成的寻舱。
 
-- **8 套自定义 GLSL ShaderGraph 材质**：离线打包至 `app/src/main/assets/abyssal.bundle`（0 新增运行时 PSO），涵盖 `AbyssalSolid`（12 类地形/珊瑚/海绵/沉船与动态发光岩脉）、`AbyssalFlora`（柔韧露珠海带与海扇）、`AbyssalCreature`（鱼群/蝠鲼/巨鲸双材质）、`AbyssalJelly`、`AbyssalWater`（RGB 色散斯涅尔之窗）、`AbyssalSky`、`AbyssalFx`（近场 0.5–4m 浮游星点与光尘）及 `AbyssalInteract`（双手微光、22m 探灯与声呐波环）。
-- **28 米深海幽灵巨鲸与三重声呐共振**：巨鲸沿 92 秒 6 节点闭环 Catmull-Rom 开放水域轨迹巡游（离线 SDF 验证全程无穿模）；发射生物声呐后，波纹依次激励水母群、蝠鲼与深海巨鲸，触发巨鲸从头至尾级联流光与 4 次谐波鲸歌回应。
-- **24 kHz 零 GC 实时水下声景**：`AbyssalSoundSynthesizer` 实时合成暗涌、深度滤波、D 大九和弦、洞穴混响、4 声部气泡，以及巨鲸低频水压、热液喷口噼啪与近距水母玻璃铃音三路空间近距声层。
-- **三档画质护栏（High / Medium / Low）**：默认 47 实体满特效运行，可在菜单平滑切换至 Medium（45 实体）或 Low（36 实体 + 着色器纹理降采样）。
+### 自由探索与巡游
+
+- 六处观景点和一个生物特写入口可直接选择。慢游时普通速度上限为 1.25 米/秒，握把加速上限为 4 米/秒。
+- 巡游默认自由看，菜单可开随航转向。单程常速约 60 秒，起止各有 3 秒缓动，摇杆游动或转向即可接管。
+- 每只手可单独发出声呐，波纹在地形和生物表面传播。可见波壳有两个，较早波纹被替换后仍能触发回声。声音按当前眼位和声源的相对方向左右分配。
+- 默认高档保留 38 只水母、12 群共 1,440 条鱼、6 只蝠鲼、7 处热液喷口和 60 道光柱。远近模型由双眼共用，画质档位只由用户切换。切换机位时优先加载眼前的近景，每帧最多上传一个备用网格。等待期间继续显示现有模型。
 
 ## 实机画面
 
-> 以下截屏采自 PICO Space Pro（2560×1440 空间截屏，对应真机验收基线）；当前 `v1.0.0` 已进一步加入 28m 幽灵巨鲸、热液喷口、微距海床生态、近场浮游视差及双手柄声呐/探灯系统，源码已通过全部 31 项单测与 Lint 校验。
+> 以下为旧版 PICO Space Pro 实机截图，展示鲸尾、沉船和近景生态的位置。
 
 <p align="center">
   <img src="../assets/screenshots/abyssal-garden/whale-sanctuary.jpg" alt="鲸尾圣殿与发光水母" width="820" />
@@ -74,50 +79,36 @@
 
 | 模块 | 路径 | 说明 |
 | --- | --- | --- |
-| 资产与着色器管线 | `tools/gen_abyssal.cpp`、`tools/build_shaders.py`、`shader-project/` | C++20 多线程离线生成 4 张高清程序化纹理、256×60×256 峡谷 SDF 与 36 份 `ABYM` 网格；打包 8 套 GLSL ShaderGraph 至 `abyssal.bundle` |
-| 纯 Kotlin 领域核心 | `app/src/main/java/com/riba2534/abyssalgarden/garden/` | 3D SDF 碰撞（`CollisionField`）、60s 巡游样条（`TourSpline`）、游动物理（`SwimPhysics`）、蝠鲼与 28m 巨鲸轨迹（`MantaOrbit` / `LeviathanOrbit`）、手柄输入与双波槽声呐系统（`SonarSystem`） |
-| 实时空间声景 | `app/src/main/java/com/riba2534/abyssalgarden/audio/` | `AbyssalSoundSynthesizer` + `AbyssalAudioEngine`，24 kHz 立体声零 GC 合成 |
-| 3D 渲染与空间界面 | `render/`、`content/`、`platform/` | 异步分帧 ECS 装配、三档画质裁剪、双层 Back 防退出与低位中文空间面板 |
+| 资产与着色器 | `tools/gen_abyssal.cpp`、`tools/build_shaders.py` | C++20 生成网格、4 张纹理、地形碰撞场、障碍采样和声源坐标。Python 生成并打包 8 套自定义着色器。 |
+| 游动与交互 | `garden/` | `SwimPhysics` 处理逐步碰撞和转向，`TourSpline` 控制巡游，`SonarSystem` 与 `WhaleSong` 处理声呐和寻舱。 |
+| 声音 | `audio/` | 实时合成 24 kHz 立体声，包括鲸歌、热液气泡和回奏音符。 |
+| 场景与界面 | `render/`、`content/`、`AbyssalController.kt` | 预读网格，按空间分区选择细节，跟踪双手、更新探灯和声呐材质。 |
 
 ## 构建与安装
 
-- **包名**：`com.riba2534.abyssalgarden`
-- **当前版本**：`v1.0.0`（`versionCode = 10000`）
-- **环境要求**：JDK 21、Android SDK（API 35）、PICO OS 6.3+
+包名为 `com.riba2534.abyssalgarden`，版本为 2.0.0（20000）。使用 JDK 21、Android SDK 35 和 PICO Spatial SDK 6.3.4。在当前应用目录执行以下命令，已提交的成品资源可直接构建。
 
 ```bash
-cd AbyssalGarden
-export JAVA_HOME="<path-to-jdk-21>"
-export ANDROID_HOME="<path-to-android-sdk>"
-
-# 运行 JVM 单元测试（31 项）
-./gradlew :app:testDebugUnitTest --no-daemon
-
-# Android Lint 检查与构建 Debug APK
-./gradlew :app:lintDebug :app:assembleDebug --no-daemon
-
-# 安装并启动到 PICO Space Pro
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-# 或使用 pico-cli
-pico-cli app install app/build/outputs/apk/debug/app-debug.apk
-pico-cli app launch com.riba2534.abyssalgarden
+nice -n 10 ./gradlew --max-workers=2 --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-<details>
-<summary>离线重新生成网格、纹理与 ShaderGraph Bundle（可选）</summary>
+本机调试包输出到 `app/build/outputs/apk/debug/app-debug.apk`。发布构建输出到 `app/build/outputs/apk/release/app-release-unsigned.apk`，由仓库发布流程统一签名。侧载请使用[正式发布页](https://github.com/riba2534/pico-apps/releases)提供的签名包。
+
+### 重新生成资源
 
 ```bash
-# 重新生成全部 ABYM 网格与 4 张程序化 PNG 纹理
-clang++ -O3 -std=c++20 -pthread tools/gen_abyssal.cpp -lz -o /tmp/gen_abyssal
-/tmp/gen_abyssal app/src/main/assets/abyssal
-
-# 重新编译 8 套自定义 GLSL ShaderGraph（需要 pico-cli）
-python3 tools/build_shaders.py
+nice -n 10 clang++ -O3 -std=c++20 -pthread tools/gen_abyssal.cpp -lz -o /tmp/gen_abyssal
+nice -n 10 /tmp/gen_abyssal app/src/main/assets/abyssal
+nice -n 10 python3 tools/build_shaders.py --spatialbundle "$SPATIALBUNDLE"
 ```
 
-</details>
+`SPATIALBUNDLE` 指向 macOS 版 Spatial Editor 安装包内的 `Contents/MacOS/spatialbundle` 可执行文件。脚本在独立临时目录内编译八套材质，不连接头显。场景目录从 `Sources` 开始，保留应用运行时查找的 `Scenes/AbyssalShaders/Root/` 前缀。应用启动时为十个纹理输入绑定实际资源。
+
+修改着色器时以 `tools/build_shaders.py` 为源。`--source-only` 只刷新 `shader-project/Sources/` 中的 GLSL 和场景定义。应用实际加载 `app/src/main/assets/abyssal.bundle`，需重新打包再构建。若沿用不带参数的编辑器命令行路径，仍须经共享设备排他入口执行。测试会读取成品网格、鱼群配对、伞缘与触须、声源和碰撞数据。
 
 ## 版本记录与致谢
 
-- **v1.0.0**：首个开源打包版本，集成 8 套 GLSL ShaderGraph、28m 幽灵巨鲸、热液喷口、微距海床生态、双手柄声呐/探灯与 24 kHz 空间声景（31/31 JVM 单测通过）。
-- **视觉灵感致谢**：核心深海生物发光概念受 [noniv/abyssal-garden](https://noniv.github.io/abyssal-garden/) 启发，全部 PICO Spatial SDK 代码、C++ 离线资产管线、GLSL ShaderGraph 与 6DoF 交互系统均为独立重构实现。
+- **2.0.0** 加入鲸歌寻舱、慢游、自由看巡游、实眼转向、船舱碰撞、近远景模型与分区显示。
+- **1.0.0** 首次发布 PICO 版本，包含双手声呐、探灯和实时水下声景。
+
+本项目移植和改写了 [Noniv/abyssal-garden](https://github.com/Noniv/abyssal-garden) 的部分程序生成、场景布局、视角、动画和水下光学代码。上游作者为 Maksymilian Dendura，采用 MIT 许可。[版权及许可原文](app/src/main/assets/THIRD_PARTY_NOTICES.txt)随 APK 分发。PICO 场景装配、手柄输入、寻舱逻辑和离线打包管线在本项目实现。

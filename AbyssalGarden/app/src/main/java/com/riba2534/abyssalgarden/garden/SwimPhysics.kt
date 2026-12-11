@@ -35,6 +35,8 @@ class SwimPhysics(
     var tourCancelledByInputThisStep: Boolean = false
         private set
 
+    var slowSwim = false
+    var guidedYaw = false
     private var smoothTurnRate: Float = 0f
     private var tourFirstFrame: Boolean = false
 
@@ -65,18 +67,23 @@ class SwimPhysics(
         tourCancelledByInputThisStep = false
     }
 
+    /** Shift the virtual pivot while keeping the tracked eye fixed on turns. */
+    fun pivotOffset(offset: Vec3) {
+        position += offset
+    }
+
     fun stopVelocity() {
         velocity = Vec3.ZERO
         smoothTurnRate = 0f
     }
 
-    fun setTourEnabled(enabled: Boolean) {
+    fun setTourEnabled(enabled: Boolean, startAt: Float = 0f) {
         tourActive = enabled
         velocity = Vec3.ZERO
         smoothTurnRate = 0f
         lastCollisionStrength = 0f
         if (enabled) {
-            tourTimeSec = 0f
+            tourTimeSec = startAt.coerceIn(0f, TourSpline.DURATION_SEC)
             tourFirstFrame = true
         } else {
             tourFirstFrame = false
@@ -102,6 +109,7 @@ class SwimPhysics(
         steerForwardGarden: Vec3 = forwardFromYaw(gardenYaw),
         spline: TourSpline? = null,
         steerRightGarden: Vec3? = null,
+        assistedVelocity: Vec3? = null,
     ) {
         val dt = clamp(dtSec, 0.001f, 0.08f)
         lastCollisionStrength = 0f
@@ -120,28 +128,31 @@ class SwimPhysics(
         if (tourActive && hasManualMove) {
             tourActive = false
             tourFirstFrame = false
+            velocity = Vec3.ZERO
             tourCancelledByInputThisStep = true
         }
 
         if (tourActive && spline != null) {
-            tourTimeSec += dt
+            tourTimeSec += if (slowSwim) dt * 0.15f else dt
             val pose = spline.sampleAtTime(tourTimeSec)
-            val prev = position
-            position = clampArenaPos(pose.position)
-            gardenYaw = wrapAngle(pose.yaw)
-            // Never compute thousands-of-m/s teleport velocity on first frame of Auto Tour
-            velocity = if (tourFirstFrame) {
+            if (tourFirstFrame) {
                 tourFirstFrame = false
-                Vec3.ZERO
-            } else {
-                val rawVel = (position - prev) / dt
-                val spd = rawVel.length()
-                if (spd > BOOST_SPEED) rawVel.normalized() * BOOST_SPEED else rawVel
+                position = clampArenaPos(pose.position)
+                velocity = Vec3.ZERO
+                return
             }
+            if (guidedYaw) {
+                val limit = dt * 0.50f
+                gardenYaw = wrapAngle(gardenYaw + wrapAngle(pose.yaw-gardenYaw).coerceIn(-limit, limit))
+            }
+            val delta = pose.position - position
+            val limit = (if (slowSwim) 1.6f else 10.5f) * dt
+            val displacement = if (delta.lengthSq() > limit*limit) delta.normalized()*limit else delta
+            velocity = displacement / dt
+            move(displacement)
             return
         }
 
-        // Apply instant comfort Snap Turn or smooth VR yaw rotation
         if (abs(safeSnapRad) > 1e-4f) {
             gardenYaw = wrapAngle(gardenYaw + safeSnapRad)
             smoothTurnRate = 0f
@@ -159,25 +170,32 @@ class SwimPhysics(
         }
         val rightDir = resolveRightAxis(fwd3d, steerRightGarden, gardenYaw)
 
-        val maxSpeed = lerp(BASE_SPEED, BOOST_SPEED, safeBoost)
+        val maxSpeed = if (slowSwim) lerp(1.25f, 4f, safeBoost) else lerp(BASE_SPEED, BOOST_SPEED, safeBoost)
         val wishDir = fwd3d * safeForward + rightDir * safeStrafe + Vec3.UP * safeVertical
         val wishMag = wishDir.length()
-        val targetVel = if (wishMag > 1f) (wishDir / wishMag) * maxSpeed else wishDir * maxSpeed
+        val targetVel = assistedVelocity ?:
+            if (wishMag > 1f) (wishDir / wishMag) * maxSpeed else wishDir * maxSpeed
 
         // Exponential underwater water drag (exact damp rate 4.5 matching original)
-        val dragAlpha = damp(WATER_DRAG, dt)
+        val dragAlpha = damp(if (wishMag < 0.01f || slowSwim) 10f else WATER_DRAG, dt)
         velocity = (velocity + (targetVel - velocity) * dragAlpha).safeOr(Vec3.ZERO)
 
         // Sub-stepped integration + SDF collision push-out + outward boundary velocity projection
-        val disp = velocity * dt
+        // Collision constrains locomotion only. A crouch or lean with the
+        // sticks at rest must not drag the entire garden along with the HMD.
+        if (velocity.lengthSq() < 1e-8f) velocity = Vec3.ZERO else move(velocity * dt)
+    }
+
+    private fun move(disp: Vec3) {
         val dispLen = disp.length()
-        val steps = maxOf(1, ceil(dispLen / 0.4f).toInt().coerceAtMost(8))
+        val steps = maxOf(1, ceil(dispLen / 0.25f).toInt().coerceAtMost(8))
         val subStep = disp / steps.toFloat()
 
         var p = position.safeOr(Vec3(10f, -41.9f, 7f))
         var v = velocity
         var maxPushOut = 0f
         for (i in 0 until steps) {
+            val before = p
             val stepped = p + subStep
             val preClamp = stepped
             val clamped = clampArenaWithVelocity(stepped, v)
@@ -191,6 +209,24 @@ class SwimPhysics(
             if (wallPush > maxPushOut) maxPushOut = wallPush
             p = postClamp.first
             v = postClamp.second
+            if (collisionField.obstacleClearance(p) < 0f) {
+                // Axis-separated slide; allow motion out of a contact after a teleport.
+                val original = p
+                var slide = before
+                var clearance = minOf(0f, collisionField.obstacleClearance(slide))
+                fun advance(q: Vec3): Boolean {
+                    val next = collisionField.obstacleClearance(q)
+                    if (next < clearance || collisionField.sample(q) > -PLAYER_RADIUS) return false
+                    clearance = minOf(0f, next)
+                    slide = q
+                    return true
+                }
+                if (!advance(slide.copy(x = p.x))) v = v.copy(x = 0f)
+                if (!advance(slide.copy(y = p.y))) v = v.copy(y = 0f)
+                if (!advance(slide.copy(z = p.z))) v = v.copy(z = 0f)
+                p = slide
+                maxPushOut = maxOf(maxPushOut, (original - p).length())
+            }
         }
         position = p
         velocity = v

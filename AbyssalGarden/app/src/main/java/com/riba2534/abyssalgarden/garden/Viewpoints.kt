@@ -7,6 +7,9 @@ import kotlin.math.PI
 data class WorldMeta(
     val viewpointY: FloatArray,
     val whaleGroundY: Float,
+    val vents: Array<Vec3> = LeviathanOrbit.HYDROTHERMAL_VENTS,
+    val bells: Array<Vec3> = emptyArray(),
+    val phases: FloatArray = floatArrayOf(),
 ) {
     companion object {
         // Exact pre-computed values from tools/gen_abyssal.cpp as deterministic defaults
@@ -17,10 +20,16 @@ data class WorldMeta(
 
         fun fromBytes(bytes: ByteArray): WorldMeta {
             require(bytes.size >= 28) { "world_meta.bin too short: ${bytes.size}" }
-            val bb = ByteBuffer.wrap(bytes, 0, 28).order(ByteOrder.LITTLE_ENDIAN)
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val ys = FloatArray(6) { bb.float }
             val whaleY = bb.float
-            return WorldMeta(ys, whaleY)
+            if (!bb.hasRemaining()) return WorldMeta(ys, whaleY)
+            require(bytes.size == 720)
+            fun point() = Vec3(bb.float, bb.float, bb.float)
+            val vents = Array(7) { point() }
+            val phases = FloatArray(38)
+            val bells = Array(38) { i -> point().also { phases[i] = bb.float } }
+            return WorldMeta(ys, whaleY, vents, bells, phases)
         }
     }
 }

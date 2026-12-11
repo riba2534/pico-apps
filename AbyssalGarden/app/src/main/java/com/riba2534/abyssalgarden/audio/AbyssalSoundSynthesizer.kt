@@ -53,21 +53,16 @@ class AbyssalSoundSynthesizer(
     @Volatile var targetJellyProx01: Float = 0f
     @Volatile var targetJellyPan: Float = 0f
 
-    // Lock-free one-shot event trigger slots
-    private val sonarReqSeq = AtomicInteger(0)
-    private var sonarConsumedSeq = 0
-    @Volatile private var sonarReqPan: Float = 0f
-    @Volatile private var sonarReqHigh: Boolean = true
-
-    private val echoReqSeq = AtomicInteger(0)
-    private var echoConsumedSeq = 0
-    @Volatile private var echoReqPan: Float = 0f
-    @Volatile private var echoReqManta: Boolean = false
-
-    private val levCallReqSeq = AtomicInteger(0)
-    private var levCallConsumedSeq = 0
-    @Volatile private var levCallReqPan: Float = 0f
-    @Volatile private var levCallReqSonar: Boolean = false
+    // Bounded queues preserve both hands when simultaneous pulses arrive
+    // between audio buffers. Separate pools keep echo and music independent.
+    private data class Note(val pan: Double, val high: Boolean, val fixed: Boolean = false)
+    private val pings = java.util.concurrent.ArrayBlockingQueue<Note>(24)
+    private val echoes = java.util.concurrent.ArrayBlockingQueue<Note>(24)
+    private val calls = java.util.concurrent.ArrayBlockingQueue<Note>(12)
+    private val leftSemis = intArrayOf(0, 7, 9)
+    private val rightSemis = intArrayOf(14, 16, 19)
+    private var echoUntil = 0.0
+    private var callUntil = 0.0
 
     private val surgeReqSeq = AtomicInteger(0)
     private var surgeConsumedSeq = 0
@@ -77,21 +72,19 @@ class AbyssalSoundSynthesizer(
     @Volatile private var bumpReqStrength: Float = 0.5f
 
     fun triggerSonar(pan: Float = 0f, highPitch: Boolean = true) {
-        sonarReqPan = pan.coerceIn(-0.8f, 0.8f)
-        sonarReqHigh = highPitch
-        sonarReqSeq.incrementAndGet()
+        pings.offer(Note(pan.coerceIn(-0.8f, 0.8f).toDouble(), highPitch))
+    }
+
+    fun playNote(high: Boolean, pan: Float) {
+        pings.offer(Note(pan.coerceIn(-0.8f, 0.8f).toDouble(), high, fixed = true))
     }
 
     fun triggerEcho(pan: Float = 0f, isManta: Boolean = false) {
-        echoReqPan = pan.coerceIn(-0.8f, 0.8f)
-        echoReqManta = isManta
-        echoReqSeq.incrementAndGet()
+        echoes.offer(Note(pan.coerceIn(-0.8f, 0.8f).toDouble(), isManta))
     }
 
     fun triggerLeviathanCall(pan: Float = 0f, isSonarResponse: Boolean = false) {
-        levCallReqPan = pan.coerceIn(-0.8f, 0.8f)
-        levCallReqSonar = isSonarResponse
-        levCallReqSeq.incrementAndGet()
+        calls.offer(Note(pan.coerceIn(-0.8f, 0.8f).toDouble(), isSonarResponse))
     }
 
     fun triggerBoostSurge() {
@@ -639,15 +632,14 @@ class AbyssalSoundSynthesizer(
     }
 
     private fun consumeInteractiveTriggers() {
-        val sSeq = sonarReqSeq.get()
-        if (sSeq != sonarConsumedSeq) {
-            sonarConsumedSeq = sSeq
+        while (true) {
+            val ping = pings.poll() ?: break
             val slot = sNextSlot % sonarPoolCount
             sNextSlot++
             // Musical D-major-9th sonar palette: left hand deeper (D4/A4/B4), right hand airy (E5/F#5/A5)
-            val leftSemis = intArrayOf(0, 7, 9)
-            val rightSemis = intArrayOf(14, 16, 19)
-            val semi = if (sonarReqHigh) {
+            val semi = if (ping.fixed) {
+                if (ping.high) 12 else 0
+            } else if (ping.high) {
                 rightSemis[sonarScaleStep % rightSemis.size]
             } else {
                 leftSemis[sonarScaleStep % leftSemis.size]
@@ -659,18 +651,18 @@ class AbyssalSoundSynthesizer(
             sFreq[slot] = 293.66 * 2.0.pow(semi / 12.0)
             sPhase1[slot] = 0.0
             sPhase2[slot] = 0.0
-            sPan[slot] = sonarReqPan.toDouble()
+            sPan[slot] = ping.pan
         }
 
-        val eSeq = echoReqSeq.get()
-        if (eSeq != echoConsumedSeq) {
-            echoConsumedSeq = eSeq
+        val echo = if (timeSec >= echoUntil) echoes.poll() else null
+        if (echo != null) {
+            echoUntil = timeSec + 0.16
             echoActive = true
             echoAge = 0.0
-            echoIsManta = echoReqManta
-            echoPan = echoReqPan.toDouble()
+            echoIsManta = echo.high
+            echoPan = echo.pan
             echoPhase = 0.0
-            if (echoReqManta) {
+            if (echo.high) {
                 echoDur = 1.75
                 echoF0 = 220.0 + nextRand01() * 40.0
                 echoF1 = echoF0 * 1.33
@@ -682,17 +674,17 @@ class AbyssalSoundSynthesizer(
             }
         }
 
-        val lcSeq = levCallReqSeq.get()
-        if (lcSeq != levCallConsumedSeq) {
-            levCallConsumedSeq = lcSeq
+        val call = if (timeSec >= callUntil) calls.poll() else null
+        if (call != null) {
+            callUntil = timeSec + 0.65
             levCallActive = true
             levCallAge = 0.0
-            levCallDur = if (levCallReqSonar) 5.2 else 4.6
-            levCallF0 = if (levCallReqSonar) 73.42 else 65.41
-            levCallF1 = if (levCallReqSonar) 110.0 else 98.0
+            levCallDur = if (call.high) 5.2 else 4.6
+            levCallF0 = if (call.high) 73.42 else 65.41
+            levCallF1 = if (call.high) 110.0 else 98.0
             levCallPhase = 0.0
-            levCallPan = levCallReqPan.toDouble()
-            levCallAmp = if (levCallReqSonar) 0.23 else 0.16
+            levCallPan = call.pan
+            levCallAmp = if (call.high) 0.23 else 0.16
             nextLevAutoCallSec = timeSec + 14.0
         }
 

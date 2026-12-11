@@ -16,9 +16,22 @@ class MeshData {
     val uvs = ArrayList<FloatArray>()
     val indices = ArrayList<Int>()
 
+    private var minX = Float.POSITIVE_INFINITY
+    private var minY = Float.POSITIVE_INFINITY
+    private var minZ = Float.POSITIVE_INFINITY
+    private var maxX = Float.NEGATIVE_INFINITY
+    private var maxY = Float.NEGATIVE_INFINITY
+    private var maxZ = Float.NEGATIVE_INFINITY
+
     val vertexCount get() = positions.size
 
     fun vertex(p: Vec3, n: Vec3, u: Float, v: Float): Int {
+        minX = min(minX, p.x)
+        minY = min(minY, p.y)
+        minZ = min(minZ, p.z)
+        maxX = max(maxX, p.x)
+        maxY = max(maxY, p.y)
+        maxZ = max(maxZ, p.z)
         positions += p; normals += n; uvs += floatArrayOf(u, v)
         return positions.size - 1
     }
@@ -32,16 +45,8 @@ class MeshData {
         indices += listOf(i0, i1, i2, i0, i2, i3)
     }
 
-    fun append(other: MeshData) {
-        val base = positions.size
-        positions += other.positions; normals += other.normals; uvs += other.uvs
-        other.indices.forEach { indices += it + base }
-    }
-
-    fun boundsCenter(): Vec3 = (minCorner() + maxCorner()) * 0.5f
-    fun boundsHalf(): Vec3 = (maxCorner() - minCorner()) * 0.5f
-    fun minCorner() = positions.fold(Vec3(1e9f, 1e9f, 1e9f)) { a, p -> Vec3(min(a.x, p.x), min(a.y, p.y), min(a.z, p.z)) }
-    fun maxCorner() = positions.fold(Vec3(-1e9f, -1e9f, -1e9f)) { a, p -> Vec3(max(a.x, p.x), max(a.y, p.y), max(a.z, p.z)) }
+    fun boundsCenter() = Vec3(minX + maxX, minY + maxY, minZ + maxZ) * 0.5f
+    fun boundsHalf() = Vec3(maxX - minX, maxY - minY, maxZ - minZ) * 0.5f
 }
 
 /** A UV rectangle. Swatches use a point-like rect so the whole face samples one color. */
@@ -110,7 +115,7 @@ object Geometry {
                 val i0 = m.vertex(xf.p(center + o), xf.n(Vec3(side, 0f, 0f)), capUv.u0, capUv.v0)
                 val i1 = m.vertex(xf.p(center + o + p0), xf.n(Vec3(side, 0f, 0f)), capUv.u0, capUv.v0)
                 val i2 = m.vertex(xf.p(center + o + p1), xf.n(Vec3(side, 0f, 0f)), capUv.u0, capUv.v0)
-                if (side > 0) m.indices += listOf(i0, i2, i1) else m.indices += listOf(i0, i1, i2)
+                if (side < 0) m.indices += listOf(i0, i2, i1) else m.indices += listOf(i0, i1, i2)
             }
         }
     }
@@ -198,7 +203,7 @@ object Geometry {
         val top = ArrayList<IntArray>()
         for (i in 0..n) {
             val sm = smp[i % n]
-            val v = i * track.step / tile
+            val v = i.toFloat() / n * kotlin.math.round(track.length / tile)
             val l = sm.pos - sm.right * hw
             val r = sm.pos + sm.right * hw
             val il = m.vertex(l, sm.up, 0f, v)
@@ -216,13 +221,13 @@ object Geometry {
             val a = top[i]
             val b = top[i + 1]
             // top: forward is along the strip; keep CCW seen from +up
-            m.indices += listOf(a[0], b[0], b[1], a[0], b[1], a[1])
+            m.indices += listOf(a[0], b[1], b[0], a[0], a[1], b[1])
             // left side (outward -right)
             m.indices += listOf(a[2], a[3], b[3], a[2], b[3], b[2])
             // right side
             m.indices += listOf(a[4], b[4], b[5], a[4], b[5], a[5])
             // bottom
-            m.indices += listOf(a[6], a[7], b[7], a[6], b[7], b[6])
+            m.indices += listOf(a[6], b[7], a[7], a[6], b[6], b[7])
         }
         return m
     }
@@ -270,13 +275,12 @@ object Geometry {
                 val dir = (b - a).normalized()
                 val perp = Vec3(-dir.z, 0f, dir.x) * th
                 m.quad(xf.p(a - perp), xf.p(a + perp), xf.p(b + perp), xf.p(b - perp), xf.n(Vec3.UP), uv)
-                m.quad(xf.p(a + perp), xf.p(a - perp), xf.p(b - perp), xf.p(b + perp), xf.n(Vec3.UP), uv)
             }
         }
     }
 
     /** Glowing billboard-free halo strip: a vertical ribbon along a path; v runs across the ribbon. */
-    fun haloRibbon(m: MeshData, path: List<Vec3>, ups: List<Vec3>, width: Float, row: Uv, closed: Boolean, horizontal: Boolean) {
+    fun haloRibbon(m: MeshData, path: List<Vec3>, ups: List<Vec3>, width: Float, row: Uv, closed: Boolean, horizontal: Boolean, endWidth: Float = width) {
         val n = path.size
         val segs = if (closed) n else n - 1
         val vertsA = IntArray(n)
@@ -287,13 +291,13 @@ object Geometry {
             val f = (next - prev).normalized()
             val side = if (horizontal) (f cross ups[i]).normalized() else ups[i]
             val nrm = if (horizontal) ups[i] else (f cross ups[i]).normalized()
-            vertsA[i] = m.vertex(path[i] - side * width, nrm, (row.u0 + row.u1) / 2, row.v0)
-            vertsB[i] = m.vertex(path[i] + side * width, nrm, (row.u0 + row.u1) / 2, row.v1)
+            val extent = if (!closed && i == n - 1) endWidth else width
+            vertsA[i] = m.vertex(path[i] - side * extent, nrm, (row.u0 + row.u1) / 2, row.v0)
+            vertsB[i] = m.vertex(path[i] + side * extent, nrm, (row.u0 + row.u1) / 2, row.v1)
         }
         for (i in 0 until segs) {
             val j = (i + 1) % n
             m.indices += listOf(vertsA[i], vertsA[j], vertsB[j], vertsA[i], vertsB[j], vertsB[i])
-            m.indices += listOf(vertsA[i], vertsB[j], vertsA[j], vertsA[i], vertsB[i], vertsB[j])
         }
     }
 }

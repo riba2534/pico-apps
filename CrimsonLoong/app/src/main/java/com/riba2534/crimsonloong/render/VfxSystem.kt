@@ -24,17 +24,19 @@ import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
 import com.riba2534.crimsonloong.core.AmbientWonderChoreography
 import com.riba2534.crimsonloong.core.AtmosphereState
+import com.riba2534.crimsonloong.core.PearlTrial
+import com.riba2534.crimsonloong.core.PearlEnding
 import com.riba2534.crimsonloong.core.BoltSegmentSample
 import com.riba2534.crimsonloong.core.CraneSample
 import com.riba2534.crimsonloong.core.DragonPearlState
 import com.riba2534.crimsonloong.core.DragonPose
+import com.riba2534.crimsonloong.core.EffectCard
 import com.riba2534.crimsonloong.core.FilmAnchors
 import com.riba2534.crimsonloong.core.FilmBeats
 import com.riba2534.crimsonloong.core.FilmTimeline
 import com.riba2534.crimsonloong.core.GlowMoteSample
 import com.riba2534.crimsonloong.core.LightningMiracleState
 import com.riba2534.crimsonloong.core.NearLeafSample
-import com.riba2534.crimsonloong.core.ProceduralWonderTextures
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.RainStreakSample
 import com.riba2534.crimsonloong.core.RoarMiracleState
@@ -212,6 +214,8 @@ class VfxSystem(
     private var lastSplashEmit = false
     private var lastPearlEmit = false
     private var lastUserPearlEmit = false
+    private var lastEnding: PearlEnding? = null
+    private var lastCue = false
     private var lastUserPearlAlpha = -1f
     private var lastUserRippleAlpha = -1f
 
@@ -219,21 +223,22 @@ class VfxSystem(
         parent.addChild(root)
 
         // Procedural high-artistry VFX textures (all verified offline via WonderVisualsTest!)
-        val supernovaCoreTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateSupernovaCore())
-        val starburstTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateSupernovaStarburst())
-        val plasmaVortexTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generatePlasmaVortex())
-        val flameScrollTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateFlameScroll())
-        val flamePlumeTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateFlamePlume())
-        val frostScrollTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateFrostScroll())
-        val frostPlumeTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateFrostPlume())
-        val inkMistTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateInkMist())
-        val lanternHaloTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateLanternHalo())
-        val rainStreakTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateRainStreak())
+        val supernovaCoreTex = matFactory.procedural("supernova_core")
+        val starburstTex = matFactory.procedural("supernova_starburst")
+        val plasmaVortexTex = matFactory.procedural("plasma_vortex")
+        val flameScrollTex = matFactory.procedural("flame_scroll")
+        val flamePlumeTex = matFactory.procedural("flame_plume")
+        val frostScrollTex = matFactory.procedural("frost_scroll")
+        val frostPlumeTex = matFactory.procedural("frost_plume")
+        val inkMistTex = matFactory.procedural("ink_mist")
+        val lanternHaloTex = matFactory.procedural("lantern_halo")
+        val rainStreakTex = matFactory.procedural("rain_streak")
         val leafTex = matFactory.loadTexture("textures/flora_leaf_single.png", linearData = false)
 
         val splashCone = matFactory.track(BinaryMeshLoader.createJetConeZ(1.05f, 5.2f, 1.0f, 18, 6, "vfx_splash_cone"))
         val sphereMesh = matFactory.track(BinaryMeshLoader.createEyeSphere(1.0f, 14, 20, "vfx_sphere"))
-        val quadMesh = matFactory.track(BinaryMeshLoader.createQuadXY(1.0f, 1.0f, "vfx_quad"))
+        val glowMesh = matFactory.track(BinaryMeshLoader.createEffectCard(EffectCard.GLOW, "vfx_glow"))
+        val mistMesh = matFactory.track(BinaryMeshLoader.createEffectCard(EffectCard.MIST, "vfx_mist"))
         val ringMesh = matFactory.track(BinaryMeshLoader.createRingXY(0.68f, 1.0f, 40, "vfx_ring"))
 
         // ---- 1) 3-Layer Coaxial Counter-Rotating Crimson Fire Breath ----
@@ -254,7 +259,7 @@ class VfxSystem(
             texture = flameScrollTex,
             baseColor = Color4(1.45f, 1.18f, 0.62f, 1f),
             blending = BlendingMode.ADD,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -263,7 +268,7 @@ class VfxSystem(
             texture = flamePlumeTex,
             baseColor = Color4(1.15f, 0.72f, 0.34f, 1f),
             blending = BlendingMode.TRANSPARENT,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -273,7 +278,7 @@ class VfxSystem(
             texture = flameScrollTex,
             baseColor = Color4(1.15f, 0.38f, 0.08f, 1f),
             blending = BlendingMode.ADD,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -297,14 +302,14 @@ class VfxSystem(
             addChild(fireCoreEntity)
         }
         root.addChild(fireRoot)
-        fireMuzzleEntity = ModelEntity(quadMesh, fireMuzzleMat).apply {
+        fireMuzzleEntity = ModelEntity(glowMesh, fireMuzzleMat).apply {
             setName("vfx_fire_muzzle")
             enabled = false
         }
         root.addChild(fireMuzzleEntity)
 
-        fireLight = PointLightComponent(Color4(1.0f, 0.48f, 0.12f, 1f), 0f, 95f)
-        fireLightEntity = Entity().apply { setName("vfx_fire_light"); components.set(fireLight) }
+        fireLight = PointLightComponent(Color4(1.0f, 0.48f, 0.12f, 1f), 0f, 46f)
+        fireLightEntity = Entity().apply { setName("vfx_fire_light"); components.set(fireLight); enabled = false }
         root.addChild(fireLightEntity)
 
         emberParticles = ParticleComponent()
@@ -333,7 +338,7 @@ class VfxSystem(
             texture = frostScrollTex,
             baseColor = Color4(1.15f, 1.42f, 1.65f, 1f),
             blending = BlendingMode.ADD,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -342,7 +347,7 @@ class VfxSystem(
             texture = frostPlumeTex,
             baseColor = Color4(0.70f, 1.04f, 1.25f, 1f),
             blending = BlendingMode.TRANSPARENT,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -352,7 +357,7 @@ class VfxSystem(
             texture = frostScrollTex,
             baseColor = Color4(0.32f, 0.78f, 1.35f, 1f),
             blending = BlendingMode.ADD,
-            culling = MaterialCullingMode.NONE,
+            culling = MaterialCullingMode.BACK,
             depthWrite = false,
             applyToneMapping = false,
             repeat = true,
@@ -376,14 +381,14 @@ class VfxSystem(
             addChild(frostCoreEntity)
         }
         root.addChild(frostRoot)
-        frostMuzzleEntity = ModelEntity(quadMesh, frostMuzzleMat).apply {
+        frostMuzzleEntity = ModelEntity(glowMesh, frostMuzzleMat).apply {
             setName("vfx_frost_muzzle")
             enabled = false
         }
         root.addChild(frostMuzzleEntity)
 
-        frostLight = PointLightComponent(Color4(0.45f, 0.80f, 1.0f, 1f), 0f, 105f)
-        frostLightEntity = Entity().apply { setName("vfx_frost_light"); components.set(frostLight) }
+        frostLight = PointLightComponent(Color4(0.45f, 0.80f, 1.0f, 1f), 0f, 48f)
+        frostLightEntity = Entity().apply { setName("vfx_frost_light"); components.set(frostLight); enabled = false }
         root.addChild(frostLightEntity)
 
         frostParticles = ParticleComponent()
@@ -464,21 +469,21 @@ class VfxSystem(
             depthWrite = false,
             applyToneMapping = false,
         )
-        clashGlowQuad = ModelEntity(quadMesh, clashGlowMat).apply {
+        clashGlowQuad = ModelEntity(glowMesh, clashGlowMat).apply {
             setName("clashInnerGlow")
-            transform().scaleVector = Vector3(2.85f, 2.85f, 1f)
+            transform().scaleVector = Vector3(2.25f, 2.25f, 1f)
         }
-        clashVortexQuad = ModelEntity(quadMesh, clashVortexMat).apply {
+        clashVortexQuad = ModelEntity(glowMesh, clashVortexMat).apply {
             setName("clashPlasmaVortex")
-            transform().scaleVector = Vector3(3.75f, 3.75f, 1f)
+            transform().scaleVector = Vector3(3.2f, 3.2f, 1f)
         }
-        clashStarWarm = ModelEntity(quadMesh, clashStarWarmMat).apply {
+        clashStarWarm = ModelEntity(glowMesh, clashStarWarmMat).apply {
             setName("clashStarWarm")
-            transform().scaleVector = Vector3(5.8f, 5.8f, 1f)
+            transform().scaleVector = Vector3(4.2f, 4.2f, 1f)
         }
-        clashStarFrost = ModelEntity(quadMesh, clashStarFrostMat).apply {
+        clashStarFrost = ModelEntity(glowMesh, clashStarFrostMat).apply {
             setName("clashStarFrost")
-            transform().scaleVector = Vector3(4.6f, 4.6f, 1f)
+            transform().scaleVector = Vector3(3.9f, 3.9f, 1f)
         }
         clashRingA = ModelEntity(ringMesh, clashRingMat).apply {
             setName("clashRingA")
@@ -572,8 +577,8 @@ class VfxSystem(
             culling = MaterialCullingMode.NONE,
             depthWrite = false,
         )
-        pearlLight = PointLightComponent(Color4(1.0f, 0.88f, 0.55f, 1f), 0f, 120f)
-        pearlLightEntity = Entity().apply { setName("pearlLight"); components.set(pearlLight) }
+        pearlLight = PointLightComponent(Color4(1.0f, 0.88f, 0.55f, 1f), 0f, 54f)
+        pearlLightEntity = Entity().apply { setName("pearlLight"); components.set(pearlLight); enabled = false }
         root.addChild(pearlLightEntity)
         pearlParticles = ParticleComponent()
         pearlRoot = Entity().apply {
@@ -583,11 +588,11 @@ class VfxSystem(
                 setName("pearlCore")
                 transform().scaleVector = Vector3(1.55f, 1.55f, 1.55f)
             })
-            addChild(ModelEntity(quadMesh, pearlAuraMat).apply {
+            addChild(ModelEntity(glowMesh, pearlAuraMat).apply {
                 setName("pearlHaloA")
                 transform().scaleVector = Vector3(12f, 12f, 12f)
             })
-            addChild(ModelEntity(quadMesh, pearlAuraMat).apply {
+            addChild(ModelEntity(glowMesh, pearlAuraMat).apply {
                 setName("pearlHaloB")
                 transform().setQuaternion(Quat.fromYaw(1.5708f).sdk())
                 transform().scaleVector = Vector3(12f, 12f, 12f)
@@ -638,11 +643,11 @@ class VfxSystem(
                 setName("userPearlCore")
                 transform().scaleVector = Vector3(0.62f, 0.62f, 0.62f)
             })
-            addChild(ModelEntity(quadMesh, userPearlHaloMat).apply {
+            addChild(ModelEntity(glowMesh, userPearlHaloMat).apply {
                 setName("userPearlHaloA")
                 transform().scaleVector = Vector3(4.2f, 4.2f, 4.2f)
             })
-            addChild(ModelEntity(quadMesh, userPearlHaloMat).apply {
+            addChild(ModelEntity(glowMesh, userPearlHaloMat).apply {
                 setName("userPearlHaloB")
                 transform().setQuaternion(Quat.fromYaw(1.5708f).sdk())
                 transform().scaleVector = Vector3(4.2f, 4.2f, 4.2f)
@@ -701,11 +706,11 @@ class VfxSystem(
             Triple(Vec3(28f, 16f, 18f), Vec3(32f, 9.5f, 1f), -0.38f),
         )
         mistSpecs.forEachIndexed { idx, (pos, sc, yaw) ->
-            val e = ModelEntity(quadMesh, mistMat).apply {
+            val e = ModelEntity(mistMesh, mistMat).apply {
                 setName("vfx_mist_$idx")
                 transform().setPosition(pos.sdk())
                 transform().setQuaternion(Quat.fromYaw(yaw).sdk())
-                transform().scaleVector = sc.sdk()
+                transform().scaleVector = Vector3(sc.x * 0.91f, sc.y * 0.82f, sc.z)
             }
             root.addChild(e)
             mistClouds.add(
@@ -798,9 +803,17 @@ class VfxSystem(
         roarMiracle: RoarMiracleState? = null,
         lightningMiracle: LightningMiracleState? = null,
         pearlMiracle: DragonPearlState? = null,
+        trial: PearlTrial,
     ) {
         val beamActive = win(time, FilmBeats.BEAM, FilmBeats.BLAST, 0.2f, 0.08f)
-        val beamMid = FilmTimeline.beamMidAt(time, redPose.headPos, whitePose.headPos)
+        val blast = pulse(time, FilmBeats.BLAST, 0.04f, 0.85f)
+        val blastRing = time in FilmBeats.BLAST..(FilmBeats.BLAST + 2.2f)
+        val contactPower = FilmTimeline.contactPower(beamActive, blast)
+        val beamMid = if (contactPower > 0f || blastRing) {
+            val storyMid = FilmTimeline.beamMidAt(time, redPose.headPos, whitePose.headPos)
+            trial.contact(time, storyMid, redPose.mouthPos, whitePose.mouthPos)
+        } else null
+        val aim = if (beamActive > 0.05f) beamMid else null
 
         // ---- 1) 3-Layer Coaxial Swirling Crimson Fire Breath ----
         val fireStrength = clamp(max(redPose.breath, beamActive * 1.15f), 0f, 1.35f)
@@ -808,18 +821,18 @@ class VfxSystem(
             if (!fireRoot.selfEnabled) fireRoot.enabled = true
             if (!fireMuzzleEntity.selfEnabled) fireMuzzleEntity.enabled = true
             val origin = redPose.mouthPos
-            val dir = if (beamActive > 0.05f) {
-                (beamMid - origin).normalized(redPose.headForward())
+            val dir = if (aim != null) {
+                (aim - origin).normalized(redPose.headForward())
             } else {
                 (redPose.headForward() - redPose.headUp() * 0.14f).normalized()
             }
-            val length = if (beamActive > 0.05f) {
-                origin.distanceTo(beamMid).coerceIn(10f, 95f)
+            val length = if (aim != null) {
+                origin.distanceTo(aim).coerceIn(10f, 95f)
             } else {
                 val maxLen = if (fireStrength > 1.0f) 66f else 56f
                 lerp(18f, maxLen, clamp(fireStrength)) * (0.94f + 0.08f * sin(wallTime * 27f))
             }
-            val radiusMul = if (beamActive > 0.05f) {
+            val radiusMul = if (aim != null) {
                 0.56f + 0.12f * sin(wallTime * 29f)
             } else {
                 (0.86f + 0.58f * fireStrength) * (0.94f + 0.10f * sin(wallTime * 33f))
@@ -886,21 +899,25 @@ class VfxSystem(
         // ---- 2) 3-Layer Coaxial Swirling White Frost-Lightning Breath ----
         val frostStrength = clamp(max(whitePose.breath, beamActive * 1.15f), 0f, 1.3f)
         var frostLightOwnedByBolt = false
-        if (whitePose.isVisible && frostStrength > 0.03f) {
+        val breathingFrost = whitePose.isVisible && frostStrength > 0.03f
+        var frostLux: Float
+        var frostLightPos: Vec3?
+        var emitFrost = breathingFrost
+        if (breathingFrost) {
             if (!frostRoot.selfEnabled) frostRoot.enabled = true
             if (!frostMuzzleEntity.selfEnabled) frostMuzzleEntity.enabled = true
             val origin = whitePose.mouthPos
-            val dir = if (beamActive > 0.05f) {
-                (beamMid - origin).normalized(whitePose.headForward())
+            val dir = if (aim != null) {
+                (aim - origin).normalized(whitePose.headForward())
             } else {
                 (whitePose.headForward() - whitePose.headUp() * 0.12f).normalized()
             }
-            val length = if (beamActive > 0.05f) {
-                origin.distanceTo(beamMid).coerceIn(10f, 95f)
+            val length = if (aim != null) {
+                origin.distanceTo(aim).coerceIn(10f, 95f)
             } else {
                 lerp(18f, 56f, clamp(frostStrength)) * (0.94f + 0.08f * cos(wallTime * 31f))
             }
-            val rMul = if (beamActive > 0.05f) {
+            val rMul = if (aim != null) {
                 0.54f + 0.11f * cos(wallTime * 31f)
             } else {
                 (0.82f + 0.52f * frostStrength)
@@ -939,20 +956,17 @@ class VfxSystem(
                 frostMuzzleMat.setBaseColor(Color4(0.62f * s, 1.06f * s, 1.48f * s, 1f))
             }
 
-            frostLightEntity.transform().setPosition((origin + dir * (length * 0.35f)).sdk())
-            setFrostLight(7200f * frostStrength)
+            frostLightPos = origin + dir * (length * 0.35f)
+            frostLux = 7200f * frostStrength
             frostParticleEntity.transform().apply {
                 setPosition((origin + dir * 4.5f).sdk())
                 setQuaternion(beamQuat.sdk())
             }
-            setFrostEmit(true)
         } else {
             if (frostRoot.selfEnabled) frostRoot.enabled = false
             if (frostMuzzleEntity.selfEnabled) frostMuzzleEntity.enabled = false
-            val chargeLux = if (whitePose.isVisible) 1800f * whitePose.charge else 0f
-            setFrostLight(chargeLux)
-            if (chargeLux > 20f) frostLightEntity.transform().setPosition(whitePose.mouthPos.sdk())
-            setFrostEmit(false)
+            frostLux = if (whitePose.isVisible) 1800f * whitePose.charge else 0f
+            frostLightPos = if (frostLux > 20f) whitePose.mouthPos else null
         }
 
         // ---- 3) Multi-Branch Forked Lightning (Story BOLT/BEAM > Left-Trigger Thunder > OMEN Strikes) ----
@@ -966,14 +980,14 @@ class VfxSystem(
         var thickBoost = 1.0f
         var extraClashArcs = 0
         if (storyBoltEnv > 0.04f && whitePose.isVisible) {
-            boltA = if (beamActive > 0.05f) beamMid else whitePose.mouthPos
-            boltB = if (beamActive > 0.05f) {
-                Vec3(beamMid.x - 4f, (beamMid.y - 42f).coerceAtLeast(6f), beamMid.z - 6f)
+            boltA = aim ?: whitePose.mouthPos
+            boltB = if (aim != null) {
+                Vec3(aim.x - 4f, (aim.y - 42f).coerceAtLeast(6f), aim.z - 6f)
             } else {
                 anchors.boltHit
             }
             activeBoltEnv = storyBoltEnv
-            if (beamActive > 0.05f) extraClashArcs = 2
+            if (aim != null) extraClashArcs = 2
             if (userBoltEnv > 0.04f) thickBoost = 1.24f
         } else if (userBoltEnv > 0.04f && lightningMiracle != null) {
             boltA = lightningMiracle.startPos
@@ -1008,24 +1022,28 @@ class VfxSystem(
                     boltGlowMat.setBaseColor(Color4(0.45f * activeBoltEnv, 0.80f * activeBoltEnv, 1.40f * activeBoltEnv, 1f))
                 }
             }
-            if (beamActive <= 0.05f || frostLightOwnedByBolt) {
-                frostLightEntity.transform().setPosition(bB.sdk())
-                setFrostLight(12500f * activeBoltEnv)
+            if (aim == null || frostLightOwnedByBolt) {
+                frostLightPos = bB
+                frostLux = 12500f * activeBoltEnv
             }
-            if (userBoltEnv > 0.15f && lightningMiracle != null && !frostRoot.selfEnabled) {
+            if (userBoltEnv > 0.15f && lightningMiracle != null && !breathingFrost) {
                 frostParticleEntity.transform().setPosition(bB.sdk())
-                setFrostEmit(true)
+                emitFrost = true
             }
         } else {
             if (boltCoreEntity.selfEnabled) boltCoreEntity.enabled = false
             if (boltGlowEntity.selfEnabled) boltGlowEntity.enabled = false
         }
+        // Breath, charge and lightning share this light and emitter. Commit
+        // once, after resolving the current frame's controller and story cues.
+        frostLightPos?.let { frostLightEntity.transform().setPosition(it.sdk()) }
+        setFrostLight(frostLux)
+        setFrostEmit(emitFrost)
 
         // ---- 4) 6-Layer Cinema Supernova Beam Clash Core + 360° Clash Sparks + Shockwave Ring ----
         val c1 = pulse(time, FilmBeats.CLASH1, 0.03f, 0.45f)
         val c2 = pulse(time, FilmBeats.CLASH2, 0.03f, 0.55f)
-        val blast = pulse(time, FilmBeats.BLAST, 0.04f, 0.85f)
-        val storyOrbPower = max(max(c1, c2), max(beamActive * 0.95f, blast * 1.65f))
+        val storyOrbPower = max(max(c1, c2), contactPower)
         val resonanceOrbPower = if (lightningMiracle?.isActive == true && lightningMiracle.isDualResonance) {
             lightningMiracle.envelope * 0.98f
         } else {
@@ -1034,7 +1052,7 @@ class VfxSystem(
         val orbPower = max(storyOrbPower, resonanceOrbPower)
         if (orbPower > 0.03f) {
             val pos = when {
-                blast > 0.03f || beamActive > 0.03f -> beamMid
+                contactPower > 0f && beamMid != null -> beamMid
                 c2 > c1 && c2 > 0.03f -> anchors.clash2
                 c1 > 0.03f -> anchors.clash1
                 lightningMiracle != null && resonanceOrbPower > 0.03f -> lightningMiracle.flashOrigin
@@ -1042,7 +1060,7 @@ class VfxSystem(
             }
             val r = when {
                 blast > 0.05f -> lerp(4.8f, 29f, sm(FilmBeats.BLAST, FilmBeats.BLAST + 0.45f, time)) * (0.42f + 0.58f * blast)
-                beamActive > 0.05f -> 6.4f + 1.35f * sin(wallTime * 24f)
+                aim != null -> 5.6f + 0.6f * sin(wallTime * 12f)
                 else -> 3.2f + 5.6f * orbPower
             }
             if (!clashOrb.selfEnabled) clashOrb.enabled = true
@@ -1068,13 +1086,13 @@ class VfxSystem(
             if (abs(orbPower - lastOrbTint) > 0.025f) {
                 lastOrbTint = orbPower
                 val p = clamp(orbPower, 0f, 1.6f)
-                clashGlowMat.setBaseColor(Color4(1.30f * p, 0.98f * p, 0.58f * p, 1f))
-                clashVortexMat.setBaseColor(Color4(1.18f * p, 1.12f * p, 1.24f * p, 1f))
-                clashStarWarmMat.setBaseColor(Color4(1.32f * p, 0.72f * p, 0.22f * p, 1f))
-                clashStarFrostMat.setBaseColor(Color4(0.46f * p, 0.96f * p, 1.42f * p, 1f))
-                clashRingMat.setBaseColor(Color4(1.05f * p, 0.96f * p, 1.18f * p, 1f))
+                clashGlowMat.setBaseColor(Color4(0.54f * p, 0.28f * p, 0.08f * p, 1f))
+                clashVortexMat.setBaseColor(Color4(0.82f * p, 0.60f * p, 0.97f * p, 1f))
+                clashStarWarmMat.setBaseColor(Color4(0.74f * p, 0.26f * p, 0.045f * p, 1f))
+                clashStarFrostMat.setBaseColor(Color4(0.075f * p, 0.42f * p, 0.97f * p, 1f))
+                clashRingMat.setBaseColor(Color4(0.24f * p, 0.16f * p, 0.39f * p, 1f))
             }
-            clashSparksEntity.transform().setPosition(pos.sdk())
+            if (orbPower > 0.22f) clashSparksEntity.transform().setPosition(pos.sdk())
             setClashSparkEmit(orbPower > 0.22f)
         } else {
             if (clashOrb.selfEnabled) clashOrb.enabled = false
@@ -1083,13 +1101,13 @@ class VfxSystem(
 
         // Shockwave ring: canonical impacts first, else user super-roar / dual thunder resonance
         var ringAge = when {
-            time in FilmBeats.BLAST..(FilmBeats.BLAST + 2.2f) -> (time - FilmBeats.BLAST) / 2.2f
+            blastRing -> (time - FilmBeats.BLAST) / 2.2f
             time in FilmBeats.CLASH1..(FilmBeats.CLASH1 + 1.0f) -> (time - FilmBeats.CLASH1) / 1.0f
             time in FilmBeats.CLASH2..(FilmBeats.CLASH2 + 1.1f) -> (time - FilmBeats.CLASH2) / 1.1f
             else -> -1f
         }
         var ringPos = when {
-            time in FilmBeats.BLAST..(FilmBeats.BLAST + 2.2f) -> beamMid
+            blastRing && beamMid != null -> beamMid
             time in FilmBeats.CLASH2..(FilmBeats.CLASH2 + 1.1f) -> anchors.clash2
             else -> anchors.clash1
         }
@@ -1153,7 +1171,17 @@ class VfxSystem(
             (1f - sm(FilmBeats.OUT + 1.5f, FilmBeats.DUR - 0.5f, time))
         val storyPearlActive = pearlVis > 0.02f
         if (storyPearlActive) {
-            val pPos = anchors.pearlAt(time)
+            if (lastEnding != trial.ending) {
+                lastEnding = trial.ending
+                pearlAuraMat.setBaseColor(when (lastEnding) {
+                    PearlEnding.HARMONY -> Color4(1.1f, 0.86f, 0.52f, 1f)
+                    PearlEnding.FLAME -> Color4(1.0f, 0.27f, 0.07f, 1f)
+                    PearlEnding.FROST -> Color4(0.15f, 0.64f, 1.0f, 1f)
+                    PearlEnding.LOST -> Color4(0.13f, 0.27f, 0.33f, 1f)
+                    null -> Color4(1.0f, 0.82f, 0.42f, 1f)
+                })
+            }
+            val pPos = trial.ascent(time, anchors.pearlAt(time))
             val pulseSc = (0.92f + 0.14f * sin(wallTime * 5.2f)) * pearlVis
             if (!pearlRoot.selfEnabled) pearlRoot.enabled = true
             pearlRoot.transform().apply {
@@ -1184,11 +1212,16 @@ class VfxSystem(
             userPearlRingB.transform().setQuaternion(
                 (Quat.fromYaw(-userPearl.spinAngle * 1.35f) * Quat.fromAxisAngle(Vec3.RIGHT, -0.78f)).sdk(),
             )
-            if (abs(userPearl.alpha - lastUserPearlAlpha) > 0.03f) {
+            val cue = trial.active && !trial.finished && abs(trial.beat - time) <= PearlTrial.WINDOW
+            if (cue != lastCue || abs(userPearl.alpha - lastUserPearlAlpha) > 0.03f) {
+                lastCue = cue
                 lastUserPearlAlpha = userPearl.alpha
                 val a = userPearl.alpha
                 userPearlHaloMat.setBaseColor(Color4(1.0f * a, 0.56f * a, 0.16f * a, 1f))
-                userPearlRingMat.setBaseColor(Color4(1.0f * a, 0.82f * a, 0.36f * a, 1f))
+                userPearlRingMat.setBaseColor(
+                    if (cue) Color4(1.45f * a, 1.12f * a, 0.18f * a, 1f)
+                    else Color4(0.40f * a, 0.62f * a, 0.91f * a, 1f),
+                )
             }
             setUserPearlEmit(userPearl.held && userPearl.alpha > 0.25f)
             if (!storyPearlActive) {
@@ -1233,10 +1266,16 @@ class VfxSystem(
                 Color4(lerp(1.06f, 0.68f, atm.stormMix), lerp(0.78f, 0.56f, atm.stormMix), lerp(0.65f, 0.74f, atm.stormMix), 1f),
             )
         }
-        if (lastMistWallTime.isNaN() || abs(wallTime - lastMistWallTime) > 0.022f) {
+        if (lastMistWallTime.isNaN() || abs(wallTime - lastMistWallTime) > 0.071f) {
             lastMistWallTime = wallTime
             val gustBoost = 1.0f + clamp(atm.gust, 0f, 1.5f) * 0.45f
             for (mc in mistClouds) {
+                val delta = viewerWorldPos - mc.basePos
+                // Avoid crossing a near-transparent plane and filling both eyes at arm's length.
+                val plane = abs(delta.z * cos(mc.yawRad) + delta.x * sin(mc.yawRad))
+                val show = plane > 1.8f || abs(delta.y) > mc.baseScale.y
+                if (mc.entity.selfEnabled != show) mc.entity.enabled = show
+                if (!show) continue
                 val driftX = sin(wallTime * 0.13f * mc.driftSpeed * gustBoost + mc.phase) * mc.ampX
                 val bobY = cos(wallTime * 0.17f * mc.driftSpeed + mc.phase) * 0.85f
                 mc.entity.transform().setPosition(
@@ -1465,22 +1504,25 @@ class VfxSystem(
 
     private fun setFireLight(intensity: Float) {
         if (abs(intensity - lastFireLightInt) > 25f || (intensity <= 0f && lastFireLightInt > 0f)) {
-            lastFireLightInt = intensity
             fireLight.intensity = intensity
+            if ((lastFireLightInt > 0f) != (intensity > 0f)) fireLightEntity.enabled = intensity > 0f
+            lastFireLightInt = intensity
         }
     }
 
     private fun setFrostLight(intensity: Float) {
         if (abs(intensity - lastFrostLightInt) > 25f || (intensity <= 0f && lastFrostLightInt > 0f)) {
-            lastFrostLightInt = intensity
             frostLight.intensity = intensity
+            if ((lastFrostLightInt > 0f) != (intensity > 0f)) frostLightEntity.enabled = intensity > 0f
+            lastFrostLightInt = intensity
         }
     }
 
     private fun setPearlLight(intensity: Float) {
         if (abs(intensity - lastPearlLightInt) > 25f || (intensity <= 0f && lastPearlLightInt > 0f)) {
-            lastPearlLightInt = intensity
             pearlLight.intensity = intensity
+            if ((lastPearlLightInt > 0f) != (intensity > 0f)) pearlLightEntity.enabled = intensity > 0f
+            lastPearlLightInt = intensity
         }
     }
 

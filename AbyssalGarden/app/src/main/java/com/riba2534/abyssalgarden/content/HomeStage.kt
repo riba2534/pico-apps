@@ -108,6 +108,16 @@ fun HomeStage() {
                     val cmd = intent?.getStringExtra("cmd") ?: return
                     Log.i("AbyssalGarden", "DebugCmd received: $cmd")
                     when (cmd) {
+                        "probe" -> AbyssalController.debugScene(intent.getStringExtra("name").orEmpty())
+                        "song" -> AbyssalController.startSong(intent.getBooleanExtra("single", false))
+                        "glide" -> AbyssalController.toggleGlide()
+                        "free" -> AbyssalController.leaveSong()
+                        "slow" -> AbyssalController.toggleSlow()
+                        "directed" -> AbyssalController.toggleDirected()
+                        "dual" -> {
+                            AbyssalController.triggerSonar(ControllerSide.LEFT)
+                            AbyssalController.triggerSonar(ControllerSide.RIGHT)
+                        }
                         "dive" -> AbyssalController.diveIn()
                         "menu" -> AbyssalController.openMenu()
                         "vp" -> AbyssalController.selectViewpoint(intent.getIntExtra("vp", 1))
@@ -136,7 +146,7 @@ fun HomeStage() {
                 }
             }.also { r ->
                 val filter = IntentFilter(DEBUG_ACTION)
-                appCtx.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+                appCtx.registerReceiver(r, filter, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED)
             }
         } else {
             null
@@ -194,7 +204,12 @@ fun HomeStage() {
         },
         initial = { content, attachments ->
             val skyRoot = Entity().apply { setName("skyRoot") }
-            val worldRoot = Entity().apply { setName("worldRoot") }
+            // Keep the expensive reef off-screen until the real eye and the
+            // initial near/far selection are known. Loading UI remains live.
+            val worldRoot = Entity().apply {
+                setName("worldRoot")
+                enabled = false
+            }
             val rigRoot = Entity().apply { setName("rigRoot") }
             content.addEntity(skyRoot)
             content.addEntity(worldRoot)

@@ -20,10 +20,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Pure-Kotlin 6DoF oil-painting world magic simulation with fixed-capacity zero-GC particle pools:
+ * Pure-Kotlin 6DoF oil-painting world magic simulation with fixed-capacity particle pools:
  * - Aurora: 3-wave overhead aurora curtain ripples + warm brass lantern halo + swirling star-snow motes
  * - Autumn wood: golden breeze vortex curling existing 750 falling leaves + 72-slot 3D impasto swirling
- *   autumn-leaf brushstrokes + 128-slot shared luminous FX pool (star-snow, lantern bead, sunbeam dust)
+ *   autumn-leaf brushstrokes + 128-slot shared luminous FX pool (star-snow, sunbeam dust)
  */
 class SceneMagicSimulation(
     val leafPoolCapacity: Int = DEFAULT_LEAF_CAPACITY,
@@ -86,8 +86,8 @@ class SceneMagicSimulation(
     var activeLeafCount: Int = 0
         private set
 
-    // Fixed-size SoA pool: shared additive luminous FX (last 2 slots reserved for 1st-person Aurora lantern halo)
-    private val glowParticleCapacity = (glowPoolCapacity - 2).coerceAtLeast(1)
+    // Fixed-size SoA pool: shared additive luminous FX
+    private val glowParticleCapacity = glowPoolCapacity
     private val glowAlive = BooleanArray(glowParticleCapacity)
     private val gx = FloatArray(glowParticleCapacity)
     private val gy = FloatArray(glowParticleCapacity)
@@ -107,8 +107,9 @@ class SceneMagicSimulation(
     var activeGlowCount: Int = 0
         private set
 
-    // 1st-person right-hand warm lantern bead rendered in slot 0..1 of glow mesh when active in Aurora
-    private var showHandLanternBead = false
+    // 1st-person right-hand warm lantern bead rendered in a separate two-quad mesh when active in Aurora
+    var showHandLanternBead = false
+        private set
     private var handLanternPos = Vec3.ZERO
     private var handLanternIntensity = 0f
 
@@ -141,7 +142,7 @@ class SceneMagicSimulation(
         )
     }
 
-    val hasVisibleGlowFx: Boolean get() = activeGlowCount > 0 || showHandLanternBead
+    val hasVisibleGlowFx: Boolean get() = activeGlowCount > 0
     val hasVisibleLeafFx: Boolean get() = activeLeafCount > 0
 
     fun resetForSceneSwitch() {
@@ -209,8 +210,9 @@ class SceneMagicSimulation(
             val rotW = (invWorldRot * rightPose.rotation.normalized()).normalized()
             val fwdW = rotW.rotate(Vec3.FORWARD).normalized()
             val tipW = posW + fwdW * TIP_OFFSET_M
+            val trackingTip = rightPose.position + rightPose.rotation.rotate(Vec3.FORWARD) * TIP_OFFSET_M
             if (hasPrevRight) {
-                val delta = tipW - prevRightTip
+                val delta = invWorldRot.rotate(trackingTip - prevRightTip)
                 val dist = delta.length()
                 if (dist < MAX_TRACKING_JUMP_M) {
                     val instVel = delta / dt
@@ -222,7 +224,7 @@ class SceneMagicSimulation(
                 rightVelWorld = Vec3.ZERO
                 hasPrevRight = true
             }
-            prevRightTip = tipW
+            prevRightTip = trackingTip
             rightTipWorld = tipW
             rightFwdWorld = fwdW
             rightRotWorld = rotW
@@ -236,8 +238,9 @@ class SceneMagicSimulation(
             val rotW = (invWorldRot * leftPose.rotation.normalized()).normalized()
             val fwdW = rotW.rotate(Vec3.FORWARD).normalized()
             val tipW = posW + fwdW * TIP_OFFSET_M
+            val trackingTip = leftPose.position + leftPose.rotation.rotate(Vec3.FORWARD) * TIP_OFFSET_M
             if (hasPrevLeft) {
-                val delta = tipW - prevLeftTip
+                val delta = invWorldRot.rotate(trackingTip - prevLeftTip)
                 val dist = delta.length()
                 if (dist < MAX_TRACKING_JUMP_M) {
                     val instVel = delta / dt
@@ -249,7 +252,7 @@ class SceneMagicSimulation(
                 leftVelWorld = Vec3.ZERO
                 hasPrevLeft = true
             }
-            prevLeftTip = tipW
+            prevLeftTip = trackingTip
             leftTipWorld = tipW
             leftFwdWorld = fwdW
         } else {
@@ -257,8 +260,8 @@ class SceneMagicSimulation(
             leftVelWorld = Vec3.ZERO
         }
 
-        val rTrig = if (rightGuarded) 0f else clamp(sanitizeFinite(rightTrigger), 0f, 1f)
-        val lTrig = if (leftGuarded) 0f else clamp(sanitizeFinite(leftTrigger), 0f, 1f)
+        val rTrig = if (!hasPrevRight || rightGuarded) 0f else clamp(sanitizeFinite(rightTrigger), 0f, 1f)
+        val lTrig = if (!hasPrevLeft || leftGuarded) 0f else clamp(sanitizeFinite(leftTrigger), 0f, 1f)
         val rActive = rTrig >= MAGIC_TRIGGER_THRESHOLD
         val lActive = lTrig >= MAGIC_TRIGGER_THRESHOLD
         val rEdge = rActive && !prevRightTriggerActive
@@ -323,7 +326,7 @@ class SceneMagicSimulation(
             }
 
             // Show warm glowing brass lantern halo at right hand tip when walking in 1st-person Aurora!
-            showHandLanternBead = isFirstPerson && rightPose.connected && (lanternBoost > 0.04f || !rightGuarded)
+            showHandLanternBead = isFirstPerson && rightPose.connected && !rightGuarded
             handLanternPos = rightTipWorld
             handLanternIntensity = if (isFirstPerson && rightPose.connected) 0.42f + 0.68f * lanternBoost else 0f
 
@@ -583,7 +586,6 @@ class SceneMagicSimulation(
         builder.clearForRewrite()
         if (initial) builder.expandBounds(0f, 180f, 0f, 520f, 260f, 520f)
         val safeEye = eyePos.sanitized()
-        // Reserve last 2 slots for the 1st-person Aurora hand lantern core + soft warm halo
         for (i in 0 until glowParticleCapacity) {
             if (!glowAlive[i]) {
                 builder.addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 4, ZERO_RGB, ZERO_RGB, alpha = 1f, alreadyLinear = true)
@@ -613,7 +615,13 @@ class SceneMagicSimulation(
             )
         }
 
-        // 2 reserved lantern halo quads at right controller tip in 1st-person Aurora mode
+    }
+
+    fun writeLantern(builder: StrokeMeshBuilder, eyePos: Vec3, initial: Boolean = false) {
+        builder.clearForRewrite()
+        if (initial) builder.expandBounds(0f, 180f, 0f, 520f, 260f, 520f)
+        val safeEye = eyePos.sanitized()
+        // 2 lantern halo quads at right controller tip in 1st-person Aurora mode
         for (layer in 0 until 2) {
             if (!showHandLanternBead || !handLanternPos.isFinite()) {
                 builder.addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 5, ZERO_RGB, ZERO_RGB, alpha = 1f, alreadyLinear = true)

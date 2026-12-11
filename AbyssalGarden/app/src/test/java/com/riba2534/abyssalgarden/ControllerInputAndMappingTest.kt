@@ -258,6 +258,11 @@ class ControllerInputAndMappingTest {
         mapper.process(0.05f, frame, AppMode.DIVING, true, TurnMode.SNAP_30, ControllerSide.RIGHT, cmds)
         assertTrue("Trigger click on HUD must not emit sonar", cmds.none { it is ControllerCommand.FireSonar })
 
+        // Sliding a held click off the panel must not launch a wave.
+        frame.rightPointingAtHud = false
+        mapper.process(0.05f, frame, AppMode.DIVING, true, TurnMode.SNAP_30, ControllerSide.RIGHT, cmds)
+        assertTrue(cmds.none { it is ControllerCommand.FireSonar })
+
         // Release and aim into open ocean -> right trigger fires sonar cleanly
         frame.rightButtons.triggerValue = 0f
         frame.rightButtons.triggerPressed = false

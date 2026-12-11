@@ -6,7 +6,6 @@ import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.MeshIndexSizeType
 import com.pico.spatial.core.ecs.resource.MeshInstancesResource
-import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.MeshVertexAttribute
 import com.pico.spatial.core.ecs.resource.MeshVertexAttributeType
@@ -15,10 +14,10 @@ import com.pico.spatial.core.ecs.resource.RawMeshDescriptorBuilder
 import com.pico.spatial.core.ecs.resource.RawMeshStreamAttribute
 import com.pico.spatial.core.ecs.resource.RawMeshStreamLayout
 import com.pico.spatial.core.math.Transform
-import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
-import com.pico.spatial.core.math.Vector4
 import com.riba2534.crimsonloong.core.ClothFlutterData
+import com.riba2534.crimsonloong.core.EffectCard
+import com.riba2534.crimsonloong.core.LakeShimmer
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.RawCInstRecord
 import com.riba2534.crimsonloong.core.RawCMeshData
@@ -55,10 +54,7 @@ fun packVertexColorRgba(r: Float, g: Float, b: Float, a: Float = 1f): Int {
     return rb or (gb shl 8) or (bb shl 16) or (ab shl 24)
 }
 
-/**
- * Decoded .cmesh binary ready for conversion to Spatial SDK MeshModel (off main thread)
- * and upload via MeshResource.createWithMeshModel (proven artifact-free Spatial SDK path).
- */
+/** Direct-upload geometry with explicit index width and a local-space bounding box. */
 class ParsedCMesh(
     val vertexCount: Int,
     val indexCount: Int,
@@ -68,49 +64,8 @@ class ParsedCMesh(
     val halfExtent: Vec3,
     val vertexBytes: ByteArray,
     val indexBytes: ByteArray,
+    val colors: ByteArray? = null,
 ) {
-    /** Builds Spatial SDK MeshModel safely off the main thread. */
-    fun toMeshModel(): MeshModel {
-        val vb = ByteBuffer.wrap(vertexBytes).order(ByteOrder.LITTLE_ENDIAN)
-        val ib = ByteBuffer.wrap(indexBytes).order(ByteOrder.LITTLE_ENDIAN)
-        val positions = ArrayList<Vector3>(vertexCount)
-        val normals = ArrayList<Vector3>(vertexCount)
-        val uvs = ArrayList<Vector2>(vertexCount)
-        val tangents = if (hasTangent) ArrayList<Vector4>(vertexCount) else null
-        fun safe(v: Float) = if (v.isFinite()) v else 0f
-
-        for (i in 0 until vertexCount) {
-            positions.add(Vector3(safe(vb.getFloat()), safe(vb.getFloat()), safe(vb.getFloat())))
-            val nx = safe(vb.getFloat()); val ny = safe(vb.getFloat()); val nz = safe(vb.getFloat())
-            val nLenSq = nx * nx + ny * ny + nz * nz
-            if (nLenSq > 1e-8f) {
-                val inv = 1f / sqrt(nLenSq)
-                normals.add(Vector3(nx * inv, ny * inv, nz * inv))
-            } else {
-                normals.add(Vector3(0f, 1f, 0f))
-            }
-            uvs.add(Vector2(safe(vb.getFloat()), safe(vb.getFloat())))
-            if (tangents != null) {
-                val tx = safe(vb.getFloat()); val ty = safe(vb.getFloat())
-                val tz = safe(vb.getFloat()); val tw = safe(vb.getFloat())
-                val tLenSq = tx * tx + ty * ty + tz * tz
-                if (tLenSq > 1e-8f) {
-                    val inv = 1f / sqrt(tLenSq)
-                    tangents.add(Vector4(tx * inv, ty * inv, tz * inv, if (tw < 0f) -1f else 1f))
-                } else {
-                    tangents.add(Vector4(1f, 0f, 0f, 1f))
-                }
-            }
-        }
-        val indices = ArrayList<Int>(indexCount)
-        if (useUint32) {
-            for (i in 0 until indexCount) indices.add(ib.getInt())
-        } else {
-            for (i in 0 until indexCount) indices.add(ib.getShort().toInt() and 0xFFFF)
-        }
-        return MeshModel(positions, indices, normals, tangents, uvs)
-    }
-
     fun boundingBox(): BoundingBox = BoundingBox(center.sdk(), halfExtent.sdk())
 
     companion object {
@@ -123,15 +78,10 @@ class ParsedCMesh(
             halfExtent = raw.halfExtent,
             vertexBytes = raw.vertexBytes,
             indexBytes = raw.indexBytes,
+            colors = raw.colors,
         )
     }
 }
-
-/** Pre-converted MeshModel ready for one-line main-thread upload. */
-class ReadyMesh(
-    val model: MeshModel,
-    val bbox: BoundingBox,
-)
 
 /**
  * Dynamic UV-scrollable jet sleeve (`RawMesh`, Slot 0 static POS+NOR, Slot 1 dynamic UV0 + UBYTE4 COLOR)
@@ -173,13 +123,35 @@ object BinaryMeshLoader {
     fun parseCMesh(raw: ByteArray): ParsedCMesh =
         ParsedCMesh.fromRaw(TerrainMeshRefiner.parseRawCMesh(raw))
 
-    /** Creates Spatial SDK MeshResource on main thread via proven MeshResource.createWithMeshModel. */
-    fun buildMeshResource(parsed: ParsedCMesh, name: String): MeshResource =
-        MeshResource.createWithMeshModel(parsed.toMeshModel(), parsed.boundingBox(), name)
-
-    /** Fast main-thread upload from pre-converted ReadyMesh. */
-    fun buildMeshResource(ready: ReadyMesh, name: String): MeshResource =
-        MeshResource.createWithMeshModel(ready.model, ready.bbox, name)
+    /** CMSH stores exactly the interleaved position, normal, UV and optional tangent layout.
+     * Keep the original 16/32-bit indices and copy each buffer once, without boxed vertex lists. */
+    fun buildMeshResource(parsed: ParsedCMesh, name: String): MeshResource = RawMeshDescriptorBuilder().use { b ->
+        val stride = if (parsed.hasTangent) 48 else 32
+        b.isDynamic(false)
+            .streamLayout(RawMeshStreamLayout(bufferSlot = 0, baseOffset = 0, stride = stride))
+            .streamLayout(RawMeshStreamLayout(bufferSlot = 1, baseOffset = 0, stride = 4))
+            .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 0, 1))
+            .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+            .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.NORMAL, MeshVertexAttributeType.FLOAT3, false, 12, 0))
+            .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.UV0, MeshVertexAttributeType.FLOAT2, false, 24, 0))
+        if (parsed.hasTangent) {
+            b.streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.TANGENT, MeshVertexAttributeType.FLOAT4, false, 32, 0))
+        }
+        b.vertexCount(parsed.vertexCount)
+            .indexCount(parsed.indexCount)
+            .indexType(if (parsed.useUint32) MeshIndexSizeType.UNSIGNED_INT else MeshIndexSizeType.UNSIGNED_SHORT)
+            .boundingBox(parsed.boundingBox())
+            .addSubMesh(0, parsed.indexCount, 0, name)
+            .build().use { desc ->
+                RawMesh.create(desc).use { raw ->
+                    raw.populateVertexBuffer(0) { it.put(parsed.vertexBytes); true }
+                    // RawMesh does not initialize missing colour channels on device.
+                    raw.populateVertexBuffer(1) { it.put(parsed.colors ?: ByteArray(parsed.vertexCount * 4) { -1 }); true }
+                    raw.populateIndicesBuffer { it.put(parsed.indexBytes); true }
+                    MeshResource.createWithRawMesh(raw, name)
+                }
+            }
+    }
 
     /** Decodes compact .cinst records (stripping invalid `y < -100` / zero-scale sentinel rows). */
     fun loadRawCInst(
@@ -330,15 +302,15 @@ object BinaryMeshLoader {
     }
 
     /** Dynamic UV-scrollable horizontal lake shimmer plane (Slot 0 static POS+NOR, Slot 1 dynamic UV0+COLOR). */
-    fun createDynamicScrollingPlaneXZ(
+    fun createLakeShimmer(
         width: Float,
         depth: Float,
         uvTileX: Float,
         uvTileZ: Float,
-        segsX: Int,
-        segsZ: Int,
         name: String,
     ): ScrollingJetSleeve {
+        val segsX = LakeShimmer.axis.lastIndex
+        val segsZ = LakeShimmer.axis.lastIndex
         val nv = (segsX + 1) * (segsZ + 1)
         val ni = segsX * segsZ * 6
         val posNor = ByteBuffer.allocate(nv * 24).order(ByteOrder.LITTLE_ENDIAN)
@@ -347,14 +319,12 @@ object BinaryMeshLoader {
         val colors = IntArray(nv)
         val idx = ByteBuffer.allocate(ni * 2).order(ByteOrder.LITTLE_ENDIAN)
         var k = 0
-        for (iz in 0..segsZ) {
-            val fz = iz.toFloat() / segsZ
+        for (fz in LakeShimmer.axis) {
             val z = (fz - 0.5f) * depth
-            val edgeZ = sm(0.0f, 0.14f, fz) * (1f - sm(0.86f, 1.0f, fz))
-            for (ix in 0..segsX) {
-                val fx = ix.toFloat() / segsX
+            val edgeZ = LakeShimmer.edge(fz)
+            for (fx in LakeShimmer.axis) {
                 val x = (fx - 0.5f) * width
-                val edgeX = sm(0.0f, 0.14f, fx) * (1f - sm(0.86f, 1.0f, fx))
+                val edgeX = LakeShimmer.edge(fx)
                 val fade = edgeX * edgeZ
                 posNor.putFloat(x).putFloat(0f).putFloat(z)
                 posNor.putFloat(0f).putFloat(1f).putFloat(0f)
@@ -387,7 +357,26 @@ object BinaryMeshLoader {
         return ScrollingJetSleeve(mesh, segsZ, segsX, baseU, baseV, colors)
     }
 
-    /** Vertical UV quad facing +Z (for mist ribbons, starbursts, shockwave rings). */
+    /** Convex +Z fan with UVs in the original unit square. */
+    fun createEffectCard(shape: EffectCard, name: String): MeshResource {
+        val count = shape.outline.size
+        val vertices = ByteBuffer.allocate(count * 32).order(ByteOrder.LITTLE_ENDIAN)
+        for (p in shape.outline) {
+            vertices.putFloat(p.x).putFloat(p.y).putFloat(0f)
+            vertices.putFloat(0f).putFloat(0f).putFloat(1f)
+            vertices.putFloat(p.x + 0.5f).putFloat(p.y + 0.5f)
+        }
+        val indices = ByteBuffer.allocate((count - 2) * 6).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 1 until count - 1) {
+            indices.putShort(0).putShort(i.toShort()).putShort((i + 1).toShort())
+        }
+        return buildMeshResource(
+            ParsedCMesh(count, indices.capacity() / 2, false, false, Vec3.ZERO,
+                Vec3(0.5f, shape.halfHeight, 0.1f), vertices.array(), indices.array()),
+            name,
+        )
+    }
+
     fun createQuadXY(width: Float, height: Float, name: String): MeshResource {
         val hw = width * 0.5f; val hh = height * 0.5f
         val vBuf = ByteBuffer.allocate(4 * 32).order(ByteOrder.LITTLE_ENDIAN)
@@ -440,8 +429,8 @@ object BinaryMeshLoader {
         name: String,
     ): MeshResource {
         val count = centersAndRadii.size.coerceAtLeast(1)
-        val nv = count * 12 // 3 orthogonal crossed quads per glow -> smooth volumetric glow from all 6DoF angles!
-        val ni = count * 18
+        val nv = count * 8 // Two vertical planes share one batch.
+        val ni = count * 12
         val vBuf = ByteBuffer.allocate(nv * 32).order(ByteOrder.LITTLE_ENDIAN)
         val iBuf = ByteBuffer.allocate(ni * 2).order(ByteOrder.LITTLE_ENDIAN)
         var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
@@ -460,9 +449,8 @@ object BinaryMeshLoader {
             if (pos.z - r < minZ) minZ = pos.z - r; if (pos.z + r > maxZ) maxZ = pos.z + r
             putPlane(pos.x, pos.y, pos.z, r, 0f, 0f, 0f, r, 0f, 0f, 0f, 1f)
             putPlane(pos.x, pos.y, pos.z, 0f, 0f, r, 0f, r, 0f, 1f, 0f, 0f)
-            putPlane(pos.x, pos.y, pos.z, r * 0.82f, 0f, 0f, 0f, 0f, r * 0.82f, 0f, 1f, 0f)
-            val base = idx * 12
-            for (p in 0 until 3) {
+            val base = idx * 8
+            for (p in 0 until 2) {
                 val a = base + p * 4
                 iBuf.putShort(a.toShort()).putShort((a + 1).toShort()).putShort((a + 2).toShort())
                 iBuf.putShort(a.toShort()).putShort((a + 2).toShort()).putShort((a + 3).toShort())
@@ -477,11 +465,11 @@ object BinaryMeshLoader {
     }
 
     /**
-     * Single batched 3-layer curved parabolic waterfall curtain with dynamic UV-scrolling in Slot 1
+     * Single batched 2-layer curved parabolic waterfall curtain with dynamic UV-scrolling in Slot 1
      * and smooth top/bottom RGB edge fade (1 Entity, 1 Draw Call, 0.7 KB per frame!).
      */
     fun createDynamicWaterfallMesh(name: String): ScrollingJetSleeve {
-        val layers = 3
+        val layers = 2
         val segsY = 10
         val nv = layers * (segsY + 1) * 2
         val ni = layers * segsY * 6
@@ -490,8 +478,8 @@ object BinaryMeshLoader {
         val baseV = FloatArray(nv)
         val colors = IntArray(nv)
         val idx = ByteBuffer.allocate(ni * 2).order(ByteOrder.LITTLE_ENDIAN)
-        val dzOffsets = floatArrayOf(-0.28f, 0.14f, 0.54f)
-        val widthFactors = floatArrayOf(0.92f, 1.04f, 1.14f)
+        val dzOffsets = floatArrayOf(-0.24f, 0.48f)
+        val widthFactors = floatArrayOf(0.94f, 1.13f)
 
         var vk = 0
         for (ly in 0 until layers) {

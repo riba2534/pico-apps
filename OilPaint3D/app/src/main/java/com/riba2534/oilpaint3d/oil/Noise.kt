@@ -1,3 +1,5 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
 import kotlin.math.PI
@@ -9,7 +11,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Deterministic LCG PRNG ported 1:1 from original JS `Hb(seed)`:
+ * Deterministic LCG PRNG adapted from original JS `Hb(seed)`:
  * `t = (Math.imul(t, 1664525) + 1013904223) >>> 0; return t / 4294967296`.
  */
 class LcgRng(seed: Long) {
@@ -58,7 +60,7 @@ object OilHash {
 }
 
 /**
- * 2D Perlin/gradient noise ported 1:1 from original JS `Vb(x, y)` (permutation seed 20261110).
+ * 2D Perlin/gradient noise adapted from original JS `Vb(x, y)` (permutation seed 20261110).
  * Ensures identical terrain topography, mountain horns, ridge crests, and tree distribution.
  */
 object PerlinNoise {
@@ -99,7 +101,7 @@ object PerlinNoise {
 }
 
 /**
- * 4-channel tileable multi-octave value noise table ported 1:1 from original `Eb(256, 7)`.
+ * 4-channel tileable multi-octave value noise table adapted from original `Eb(256, 7)`.
  */
 class NoiseTable(val size: Int = 256, seed: Long = 7L) {
     private val data = FloatArray(size * size * 4)

@@ -4,7 +4,6 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sign
 import kotlin.math.sin
 
@@ -62,11 +61,18 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
     var nitroCount = 0
     var nitroGauge = 0f
     private var lastPad = -1
-    private var prevDrift = false
+    private var driftBlocked = false
+    private var padTime = 0f
+    private var turboTime = 0f
+    private var turboExtra = 0f
+    var wallContacts = 0
+        private set
+    var steering = 0f
+        private set
 
     // Visual helpers
     var turnRate = 0f
-    var wheelSpin = 0f
+    val wheelSpin = FloatArray(4)
     var hop = 0f
 
     val boosting get() = boostTime > 0f || nitroTime > 0f
@@ -79,44 +85,41 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
         finished = false; finishTime = 0f
         drifting = false; driftTime = 0f; chargeLevel = 0
         boostTime = 0f; boostExtra = 0f; nitroTime = 0f; nitroCount = 0; nitroGauge = 0f
-        lastPad = -1; prevDrift = false; hop = 0f
+        lastPad = -1; driftBlocked = false; hop = 0f
+        padTime = 0f; turboTime = 0f; turboExtra = 0f
+        driftDir = 0f; steering = 0f; turnRate = 0f; wheelSpin.fill(0f)
+        place = 1; wallContacts = 0
     }
 
     fun update(dt: Float, input: DriveInput, track: Track, events: MutableList<GameEvent>) {
-        val smp = track.sampleAt(s)
-        val k = smp.curvature
+        val k = track.curvatureAt(s)
+        nitroTime = max(0f, nitroTime - dt)
+        padTime = max(0f, padTime - dt)
+        turboTime = max(0f, turboTime - dt)
+        if (input.nitroPressed && nitroCount > 0 && nitroTime <= 0f && v >= 0f) {
+            nitroCount--
+            nitroTime = 2.6f
+            events += GameEvent.Nitro(id)
+        }
+        refreshBoost()
 
-        // ---- speed ----
-        val boostCap = (if (nitroTime > 0f) NITRO_EXTRA else 0f) + (if (boostTime > 0f) boostExtra else 0f)
-        val vmax = MAX_SPEED + boostCap
-        if (input.throttle > 0.02f && v >= -0.5f) {
-            val accel = ACCEL * (1f - (v / vmax).coerceIn(0f, 1f)) + if (boostCap > 0) 22f else 0f
-            v += accel * input.throttle * dt
-        }
-        if (input.brake > 0.02f) {
-            v -= (if (v > 0.5f) BRAKE else REVERSE_ACCEL) * input.brake * dt
-            v = max(v, -REVERSE_MAX)
-        }
-        if (input.throttle <= 0.02f && input.brake <= 0.02f) {
+        val throttle = input.throttle.coerceIn(0f, 1f)
+        val brake = input.brake.coerceIn(0f, 1f)
+        val speedLimit = speedLimit()
+        if (brake > 0.02f) {
+            v -= (if (v > 0.5f) BRAKE else REVERSE_ACCEL) * brake * dt
+        } else if (throttle > 0.02f) {
+            val accel = if (v < 0f) BRAKE else ACCEL * (1f - v / speedLimit) + if (boosting) 22f else 0f
+            v += accel * throttle * dt
+        } else {
             v = approach(v, 0f, (0.08f * abs(v) + 2.5f) * dt)
         }
-        if (v > vmax) v = approach(v, vmax, 18f * dt)
-        if (drifting) v = approach(v, v * 0.985f, 4f * dt) // drifting scrubs a little speed
+        v = v.coerceIn(-REVERSE_MAX, speedLimit)
+        if (drifting) v = approach(v, 0f, 2.1f * dt)
 
-        // ---- steering ----
-        val speedFactor = (abs(v) / 12f).coerceIn(0f, 1f)
-        val rate = (STEER_RATE - 0.6f * (abs(v) / MAX_SPEED).coerceIn(0f, 1f)) * speedFactor
-        val dir = if (v >= 0) 1f else -1f
-        turnRate = if (drifting) {
-            -(driftDir * 0.62f + input.steer * 0.62f) * rate * 1.25f
-        } else {
-            -input.steer * rate * dir
-        }
-
-        // ---- drift state machine ----
-        val driftPressed = input.drift && !prevDrift
-        prevDrift = input.drift
-        if (!drifting && input.drift && abs(input.steer) > 0.25f && v > 12f && (driftPressed || hop <= 0f)) {
+        steering = input.steer.coerceIn(-1f, 1f)
+        if (!input.drift) driftBlocked = false
+        if (!drifting && !driftBlocked && input.drift && abs(steering) > DRIFT_STEER && v > DRIFT_SPEED) {
             drifting = true
             driftDir = sign(input.steer)
             driftTime = 0f
@@ -124,8 +127,9 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
             hop = 0.18f
             events += GameEvent.DriftStart(id)
         }
+        if (drifting && (!input.drift || v < 8f)) endDrift(events, giveBoost = v >= 8f)
         if (drifting) {
-            val engaged = 0.55f + 0.45f * (input.steer * driftDir).coerceIn(0f, 1f)
+            val engaged = 0.85f + 0.15f * (input.steer * driftDir).coerceIn(0f, 1f)
             driftTime += dt * engaged
             val lv = when {
                 driftTime > 2.6f -> 3
@@ -137,29 +141,23 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
                 chargeLevel = lv
                 events += GameEvent.ChargeLevel(id, lv)
             }
-            nitroGauge += dt * 0.2f * engaged
-            if (nitroGauge >= 1f) {
-                nitroGauge = 0f
-                if (nitroCount < 2) {
+            if (nitroCount < 2) {
+                nitroGauge += dt * 0.2f * engaged
+                if (nitroGauge >= 1f) {
+                    nitroGauge -= 1f
                     nitroCount++
                     events += GameEvent.NitroGained(id)
                 }
             }
-            if (!input.drift || v < 8f) endDrift(events, giveBoost = true)
         }
         hop = max(0f, hop - dt)
 
-        // ---- nitro ----
-        if (input.nitroPressed && nitroCount > 0 && nitroTime <= 0f) {
-            nitroCount--
-            nitroTime = 2.6f
-            events += GameEvent.Nitro(id)
-        }
-        if (nitroTime > 0f) nitroTime -= dt
-        if (boostTime > 0f) boostTime -= dt
+        refreshBoost()
+        val rate = steeringRate(v)
+        turnRate = if (drifting) -(driftDir * 0.20f + steering) * rate else -steering * rate * sign(v)
 
         // ---- integrate in the track frame ----
-        val grip = if (drifting) 2.0f else 11f
+        val grip = if (drifting) 4.2f else 13f
         val denom = max(0.35f, 1f + k * d)
         val ds = v * cos(phi) / denom * dt
         psi += turnRate * dt - k * ds
@@ -170,24 +168,17 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
         s = track.wrap(s + ds)
         progress += ds
         d += -v * sin(phi) * dt
-        wheelSpin += v * dt / 0.32f
-
-        // ---- walls ----
-        val limit = track.halfWidth - 1.1f
-        if (abs(d) > limit) {
-            val side = sign(d)
-            d = side * limit
-            val into = -sin(phi) * side // >0 when moving into the wall
-            if (into > 0f) {
-                val strength = (abs(v) * into / MAX_SPEED).coerceIn(0f, 1f)
-                phi *= -0.25f
-                psi = psi * 0.4f + phi * 0.6f
-                v *= 1f - 0.45f * into
-                if (drifting) endDrift(events, giveBoost = false)
-                if (strength > 0.05f) events += GameEvent.Hit(id, strength)
-            }
+        for (i in wheelSpin.indices) {
+            val wheel = WHEELS[i]
+            // Positive yaw turns left. The right wheel travels a longer arc. Local -Z is forward.
+            val longitudinal = v * cos(phi - psi) + turnRate * wheel.x
+            val lateral = v * sin(psi - phi) + turnRate * wheel.z
+            val angle = steerAngle(i)
+            val distance = (longitudinal * cos(angle) - lateral * sin(angle)) * dt
+            wheelSpin[i] = wrapAngle(wheelSpin[i] - distance / wheel.radius)
         }
 
+        if (constrainWall(track, events)) return
         // ---- boost pads ----
         if (v > 3f) {
             track.boostPads.forEachIndexed { i, pad ->
@@ -195,8 +186,8 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
                 if (along in 0f..pad.length && abs(d - pad.d) < pad.halfWidth) {
                     if (lastPad != i) {
                         lastPad = i
-                        boostTime = max(boostTime, 1.1f)
-                        boostExtra = max(boostExtra.takeIf { boostTime > 0 } ?: 0f, 13f)
+                        padTime = 1.1f
+                        refreshBoost()
                         events += GameEvent.PadBoost(id)
                     }
                 } else if (lastPad == i && along > pad.length) {
@@ -205,6 +196,47 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
             }
         }
     }
+
+    val visualYaw get() = psi - if (drifting) driftDir * 0.19f else 0f
+    fun steerAngle(i: Int) = if (i >= 2) 0f else -steering * 0.45f / (1f - steering * WHEELS[i].x * 0.18f)
+
+    /** Support of the rotating chassis rectangle plus a curvature and rail clearance margin. */
+    fun wallLimit(track: Track): Float {
+        val support = 1.09f * abs(cos(visualYaw)) + 1.54f * abs(sin(visualYaw))
+        return track.halfWidth - support - 0.10f
+    }
+
+    fun constrainWall(track: Track, events: MutableList<GameEvent>): Boolean {
+        val limit = wallLimit(track)
+        if (abs(d) <= limit) return false
+        val side = sign(d)
+        val into = -sin(phi) * side * sign(v)
+        d = limit * side
+        wallContacts++
+        if (drifting) endDrift(events, giveBoost = false)
+        driftBlocked = true
+        padTime = 0f
+        turboTime = 0f
+        nitroTime = 0f
+        refreshBoost()
+        if (into > 0f) {
+            val strength = (abs(v) * into / MAX_SPEED).coerceIn(0f, 1f)
+            phi = sign(v) * side * into * 0.25f
+            psi = phi
+            v *= 1f - 0.45f * into
+            if (strength > 0.05f) events += GameEvent.Hit(id, strength)
+        }
+        v = v.coerceAtMost(MAX_SPEED)
+        d = side * minOf(limit, wallLimit(track))
+        return true
+    }
+
+    private fun refreshBoost() {
+        boostTime = max(padTime, turboTime)
+        boostExtra = max(if (padTime > 0f) 13f else 0f, if (turboTime > 0f) turboExtra else 0f)
+    }
+
+    fun speedLimit() = MAX_SPEED + boostExtra + if (nitroTime > 0f) NITRO_EXTRA else 0f
 
     private fun endDrift(events: MutableList<GameEvent>, giveBoost: Boolean) {
         drifting = false
@@ -215,8 +247,10 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
                 2 -> 1.0f to 12f
                 else -> 1.5f to 15f
             }
-            boostTime = max(boostTime, time)
-            boostExtra = max(if (boostTime > time) boostExtra else 0f, extra)
+            if (time >= turboTime) {
+                turboTime = time
+                turboExtra = extra
+            }
             events += GameEvent.MiniTurbo(id, chargeLevel)
         }
         chargeLevel = 0
@@ -224,6 +258,16 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
     }
 
     companion object {
+        data class Wheel(val x: Float, val z: Float, val radius: Float, val halfWidth: Float)
+        val WHEELS = listOf(
+            Wheel(-0.82f, -0.86f, 0.30f, 0.13f), Wheel(0.82f, -0.86f, 0.30f, 0.13f),
+            Wheel(-0.86f, 0.82f, 0.36f, 0.17f), Wheel(0.86f, 0.82f, 0.36f, 0.17f),
+        )
+        const val DRIFT_STEER = 0.25f
+        const val DRIFT_SPEED = 12f
+        fun steeringRate(v: Float) = (STEER_RATE - 0.6f * (abs(v) / MAX_SPEED).coerceIn(0f, 1f)) *
+            (abs(v) / 12f).coerceIn(0f, 1f)
+
         const val MAX_SPEED = 38f
         const val NITRO_EXTRA = 18f
         const val ACCEL = 17f
@@ -236,18 +280,26 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
 
 /** Simple racing AI: follows an inside-biased line, brakes for curvature, drifts sharp turns. */
 class KartAi(private val seed: Int, val skill: Float) {
-    private var driftHold = 0f
+    private var passingSide = 0f
+
+    fun reset() { passingSide = 0f }
 
     fun drive(kart: Kart, track: Track, player: Kart?, dt: Float): DriveInput {
-        val ahead = track.sampleAt(kart.s + 14f)
+        val ahead = track.curvatureAt(kart.s + kart.v * (0.14f + dt))
         val kAhead = track.upcomingCurvature(kart.s, 40f)
-        val personal = sin(kart.s * 0.021f + seed * 1.7f) * 1.6f
-        val targetD = (-ahead.curvature * 140f).coerceIn(-4.2f, 4.2f) + personal
-        val err = targetD - kart.d
-        val desiredPhi = -atan2(err, 12f)
-        val desiredTurn = ahead.curvature * kart.v + 3.2f * wrapAngle(desiredPhi - kart.psi)
-        val rate = Kart.STEER_RATE * (kart.v / 12f).coerceIn(0.2f, 1f)
-        var steer = (-desiredTurn / rate).coerceIn(-1f, 1f)
+        val personal = sin(kart.s * 0.021f + seed * 1.7f) * 1.45f
+        var targetD = (-ahead * 44f).coerceIn(-1.25f, 1.25f) + personal
+        // Keep the player's lane free when catching up, being overtaken, or lapping.
+        val gapToPlayer = if (player == null) Float.MAX_VALUE else track.delta(kart.s, player.s)
+        if (player != null && gapToPlayer in -12f..24f && !player.finished) {
+            if (passingSide == 0f) passingSide = if (abs(player.d) > 1.6f) -sign(player.d)
+                else if (kart.d > player.d) 1f else -1f
+            targetD = (player.d + passingSide * 3.3f).coerceIn(-4.1f, 4.1f)
+        } else passingSide = 0f
+        val desiredPhi = -atan2(targetD - kart.d, 10f)
+        val desiredTurn = ahead * kart.v + 3.8f * wrapAngle(desiredPhi - kart.psi)
+        val rate = Kart.steeringRate(kart.v).coerceAtLeast(0.25f)
+        val steer = (-desiredTurn / rate - if (kart.drifting) kart.driftDir * 0.2f else 0f).coerceIn(-1f, 1f)
 
         // rubber band relative to the player
         var band = 1f
@@ -261,16 +313,13 @@ class KartAi(private val seed: Int, val skill: Float) {
                 else -> 1f
             }
         }
-        val targetSpeed = Kart.MAX_SPEED * skill * band / (1f + kAhead * 7.5f)
+        var targetSpeed = minOf(Kart.MAX_SPEED * skill * band / (1f + kAhead * 7.5f), 1.25f / max(0.001f, kAhead))
+        if (player != null && gapToPlayer in 1f..10f && abs(player.d - kart.d) < 2.3f)
+            targetSpeed = minOf(targetSpeed, max(5f, player.v - 2f))
         val throttle = if (kart.v < targetSpeed) 1f else 0f
-        val brake = if (kart.v > targetSpeed + 5f) 0.6f else 0f
-
-        // drift through sharp corners for style and mini-turbos
-        if (!kart.drifting && kAhead > 0.028f && kart.v > 22f && abs(steer) > 0.35f) driftHold = 1.4f + (seed % 3) * 0.3f
-        driftHold = max(0f, driftHold - dt)
-        val drift = driftHold > 0f
-        if (drift && kart.drifting) steer = (steer * 0.7f + kart.driftDir * 0.3f).coerceIn(-1f, 1f)
-
+        val brake = if (kart.v > targetSpeed + 2f) 0.75f else 0f
+        val drift = if (kart.drifting) kart.driftTime < 1.75f && steer * kart.driftDir > -0.5f
+            else abs(ahead) > 0.014f && kart.v > 21f && abs(steer) > 0.3f && abs(kart.d) < 3.8f
         val nitro = kart.nitroCount > 0 && kAhead < 0.008f && kart.nitroTime <= 0f && (seed + kart.s.toInt()) % 97 == 0
         return DriveInput(throttle, brake, steer, drift, nitro)
     }
@@ -281,19 +330,19 @@ fun resolveKartContacts(karts: List<Kart>, track: Track, events: MutableList<Gam
     for (i in karts.indices) for (j in i + 1 until karts.size) {
         val a = karts[i]
         val b = karts[j]
+        if (a.finished || b.finished) continue
         val ds = track.delta(a.s, b.s)
         val dd = b.d - a.d
-        if (abs(ds) < 2.4f && abs(dd) < 1.7f) {
-            val push = (1.7f - abs(dd)) / 2f + 0.02f
+        if (abs(ds) < 2.95f && abs(dd) < 2.06f) {
+            val push = (2.06f - abs(dd)) / 2f + 0.02f
             val side = if (dd == 0f) 1f else sign(dd)
             a.d -= side * push
             b.d += side * push
-            val (rear, _) = if (ds > 0) a to b else b to a
+            val rear = if (ds > 0) a else b
             rear.v *= 0.96f
             if (a.isPlayer) events += GameEvent.Bump(a.id)
             if (b.isPlayer) events += GameEvent.Bump(b.id)
         }
     }
-    for (k in karts) k.d = k.d.coerceIn(-(track.halfWidth - 1.1f), track.halfWidth - 1.1f)
-    @Suppress("UNUSED_VARIABLE") val unused = min(0, 0)
+    for (k in karts) k.constrainWall(track, events)
 }

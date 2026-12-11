@@ -1,5 +1,7 @@
 package com.riba2534.stardrift.render
 
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.set
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
@@ -66,8 +68,14 @@ object FxAtlas {
         return Uv(0.75f, v0, 0.75f, v1)
     }
 
+    fun pool(index: Int): Uv {
+        val x = index % 4 * 64f
+        val y = 64f + index / 4 * 64f
+        return Uv((x + 1f) / SIZE, (y + 1f) / SIZE, (x + 63f) / SIZE, (y + 63f) / SIZE)
+    }
+
     fun bitmap(): Bitmap {
-        val bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.BLACK)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -78,6 +86,28 @@ object FxAtlas {
             p.color = color
             for (r in intArrayOf(row, 15 - row)) {
                 c.drawRect(col * 32f, r * 32f, col * 32f + 32f, r * 32f + 32f, p)
+            }
+        }
+        // Underbody glow. All borders are black (zero energy in additive blending).
+        for (i in 0..11) {
+            val x = i % 4 * 64f + 32f
+            val cy = 96f + i / 4 * 64f
+            val tint = Palette.colors[i]
+            for (y in listOf(cy, SIZE - cy)) {
+                p.shader = RadialGradient(x, y, 31f,
+                    intArrayOf(tint, dim(tint, 0.74f), dim(tint, 0.26f), Color.BLACK),
+                    floatArrayOf(0f, 0.15f, 0.42f, 1f), Shader.TileMode.CLAMP)
+                c.drawCircle(x, y, 31f, p)
+                // Ambient occlusion baked into the additive light pool. The 62 px UV rectangle
+                // spans 3.30 x 4.40 m, so all four contact patches can share the existing draw.
+                for (wheel in com.riba2534.stardrift.game.Kart.WHEELS) {
+                    val cx = x + wheel.x * 31f / 1.65f
+                    val cyWheel = y - wheel.z * 31f / 2.2f
+                    p.shader = RadialGradient(cx, cyWheel, 10f,
+                        intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP)
+                    c.drawCircle(cx, cyWheel, 10f, p)
+                }
             }
         }
         haloSlots.forEachIndexed { slot, paletteIndex ->
@@ -110,7 +140,7 @@ object PaintAtlas {
         0xFF1F8BFF.toInt(), 0xFF00E0FF.toInt(), // rival 1: azure + cyan
         0xFF22C960.toInt(), 0xFFE7FF3B.toInt(), // rival 2: emerald + citrus
         0xFF8E36F5.toInt(), 0xFFFF4FD8.toInt(), // rival 3: violet + pink
-        0xFF15161C.toInt(), 0xFF0B0B0E.toInt(), 0xFFC9CED6.toInt(), 0xFF0A1A2E.toInt(),
+        0xFF15161C.toInt(), 0xFF252735.toInt(), 0xFFC9CED6.toInt(), 0xFF0A1A2E.toInt(),
         0xFFF2F2F2.toInt(), 0xFF101020.toInt(), 0xFF3A3D48.toInt(), 0xFFFFFFFF.toInt(),
     )
     const val CARBON = 8
@@ -126,9 +156,35 @@ object PaintAtlas {
 
     fun uv(index: Int): Uv = Uv.point(((index % 4) * 32 + 16f) / W, ((index / 4) * 32 + 16f) / H)
 
+    fun lacquer(index: Int): Uv {
+        val color = uv(index)
+        return Uv(color.u0 - 11f / W, color.v0 - 11f / H, color.u1 + 11f / W, color.v1 + 11f / H)
+    }
+
+    /** Single-channel PBR properties in the same swatches as the albedo. */
+    fun surface(roughness: Boolean): Bitmap {
+        val bmp = createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val p = Paint()
+        for (i in colors.indices) {
+            val value = when (i) {
+                TYRE -> if (roughness) 238 else 0
+                CHROME -> if (roughness) 42 else 249
+                GUNMETAL -> if (roughness) 105 else 214
+                GLASS, VISOR -> if (roughness) 30 else 10
+                CARBON -> if (roughness) 166 else 30
+                else -> if (roughness) 74 else 110
+            }
+            p.color = Color.rgb(value, value, value)
+            val x = i % 4 * 32f
+            for (y in intArrayOf(i / 4, 7 - i / 4)) canvas.drawRect(x, y * 32f, x + 32f, y * 32f + 32f, p)
+        }
+        return bmp
+    }
+
     /** [brightness] < 1 produces a dimmed copy used as an emissive floor so karts never go black. */
     fun bitmap(brightness: Float = 1f): Bitmap {
-        val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint()
         colors.forEachIndexed { i, color ->
@@ -139,6 +195,15 @@ object PaintAtlas {
             )
             val col = i % 4
             for (row in intArrayOf(i / 4, 7 - i / 4)) {
+                // Leave a five-pixel gutter. A narrow cool reflection rolls across each panel.
+                val y = if (row >= 4) row * 32f + 32f else row * 32f
+                val span = if (row >= 4) -32f else 32f
+                val base = p.color
+                val glint = androidx.core.graphics.ColorUtils.blendARGB(base, Color.WHITE, 0.48f)
+                val edge = androidx.core.graphics.ColorUtils.blendARGB(base, Color.BLACK, 0.44f)
+                p.shader = if (brightness == 1f && i < 8) LinearGradient(col * 32f, y, col * 32f + 6f, y + span,
+                    intArrayOf(edge, base, base, glint, base, edge),
+                    floatArrayOf(0f, 0.22f, 0.58f, 0.68f, 0.75f, 1f), Shader.TileMode.CLAMP) else null
                 c.drawRect(col * 32f, row * 32f, col * 32f + 32f, row * 32f + 32f, p)
             }
         }
@@ -147,28 +212,45 @@ object PaintAtlas {
 }
 
 object Textures {
+    /** Independent black border at every mip level, so small stars never sample adjacent swatches. */
+    fun star(): Bitmap {
+        val bmp = createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.BLACK)
+        c.drawCircle(32f, 32f, 27f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(32f, 32f, 27f, intArrayOf(Color.WHITE, 0xffdeeaff.toInt(),
+                0xff647caf.toInt(), Color.BLACK), floatArrayOf(0f, 0.17f, 0.42f, 1f), Shader.TileMode.CLAMP)
+        })
+        return bmp
+    }
+
     /** Road tile: u across the road, v along it. Returns (base color, emissive). */
     fun road(): Pair<Bitmap, Bitmap> {
-        val w = 256
-        val h = 512
-        val base = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val emis = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val w = 1024
+        val h = 1024
+        val base = createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val emis = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val cb = Canvas(base)
         val ce = Canvas(emis)
-        cb.drawColor(0xFF0C0D16.toInt())
+        // A low-contrast, seamless weave with fine aggregate and two worn longitudinal lines.
+        val rnd = Random(4)
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val grain = rnd.nextInt(10) + if (((x + y) / 5 + (x - y + 1024) / 5) % 2 == 0) 3 else 0
+            val worn = if (x in 221..267 || x in 757..803) 5 else 0
+            val baseTone = 21 + grain - worn
+            pixels[y * w + x] = Color.rgb(baseTone, baseTone + 4, baseTone + 21)
+        }
+        base.setPixels(pixels, 0, w, 0, 0, w, h)
         ce.drawColor(Color.BLACK)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        // carbon-like diagonal weave
-        val rnd = Random(4)
-        p.color = 0xFF141626.toInt()
-        for (y in 0 until h step 16) for (x in 0 until w step 16) {
-            if (((x + y) / 16) % 2 == 0) cb.drawRect(x.toFloat(), y.toFloat(), x + 16f, y + 16f, p)
-        }
-        p.color = 0xFF1B1F38.toInt()
-        repeat(260) {
-            val x = rnd.nextInt(w).toFloat()
-            val y = rnd.nextInt(h).toFloat()
-            cb.drawRect(x, y, x + 2f, y + 2f, p)
+        for (y in 0 until h step 128) {
+            p.color = 0xFF101426.toInt()
+            cb.drawRect(0f, y.toFloat(), w.toFloat(), y + 3f, p)
+            for (x in 128 until w step 128) {
+                p.color = 0xFF3F4462.toInt()
+                cb.drawCircle(x.toFloat(), y + 11f, 3f, p)
+            }
         }
         // side band (used by sides/underside)
         p.color = 0xFF07070C.toInt()
@@ -179,17 +261,17 @@ object Textures {
             canvas.drawRect(x0, y0, x1, y1, p)
         }
         for (canvas in listOf(cb, ce)) {
-            line(canvas, 10f, 18f, Palette.colors[Palette.CYAN])
-            line(canvas, w - 18f, w - 10f, Palette.colors[Palette.MAGENTA])
-            line(canvas, w / 2f - 3f, w / 2f + 3f, 0xFFDDE6FF.toInt(), 0f, h * 0.45f)
+            line(canvas, 36f, 51f, Palette.colors[Palette.CYAN])
+            line(canvas, w - 51f, w - 36f, Palette.colors[Palette.MAGENTA])
+            line(canvas, w / 2f - 6f, w / 2f + 6f, 0xFFDDE6FF.toInt(), 0f, h * 0.45f)
             // grid accent stripes across the road
-            line(canvas, 18f, 22f, 0xFF3A2BFF.toInt())
-            line(canvas, w - 22f, w - 18f, 0xFF3A2BFF.toInt())
+            line(canvas, 58f, 63f, 0xFF3A2BFF.toInt())
+            line(canvas, w - 63f, w - 58f, 0xFF3A2BFF.toInt())
         }
         p.color = 0x4000F0FF
-        ce.drawRect(18f, 0f, 40f, h.toFloat(), p)
+        ce.drawRect(51f, 0f, 93f, h.toFloat(), p)
         p.color = 0x40FF2BD6
-        ce.drawRect(w - 40f, 0f, w - 18f, h.toFloat(), p)
+        ce.drawRect(w - 93f, 0f, w - 51f, h.toFloat(), p)
         return base to emis
     }
 
@@ -200,7 +282,7 @@ object Textures {
     fun sky(): Bitmap {
         val w = 2048
         val h = 1024
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.shader = LinearGradient(
@@ -263,7 +345,7 @@ object Textures {
     fun planet(): Bitmap {
         val w = 512
         val h = 256
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint()
         val rnd = Random(77)
@@ -291,7 +373,7 @@ object Textures {
     /** Planet ring profile (u = radial). */
     fun ring(): Bitmap {
         val w = 256
-        val bmp = Bitmap.createBitmap(w, 4, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(w, 4, Bitmap.Config.ARGB_8888)
         val rnd = Random(9)
         for (x in 0 until w) {
             val t = x / (w - 1f)
@@ -300,7 +382,7 @@ object Textures {
             val gap = if (t in 0.55f..0.6f) 0.1f else 1f
             val a = edge * band * gap
             val col = Color.rgb((230 * a).toInt(), (170 * a).toInt(), (255 * a).toInt())
-            for (y in 0 until 4) bmp.setPixel(x, y, col)
+            for (y in 0 until 4) bmp[x, y] = col
         }
         return bmp
     }

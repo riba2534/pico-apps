@@ -1,3 +1,5 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
 import kotlin.math.abs
@@ -52,7 +54,7 @@ data class Atmosphere(
 }
 
 /**
- * Exact 1:1 port of the original oil-painting shading, broken-colour jitter, atmospheric mist,
+ * Kotlin adaptation of the original oil-painting shading, broken-colour jitter, atmospheric mist,
  * lantern warm light transfer, snow/rock/aurora/autumn palettes, and varnish roll-off curve.
  */
 object OilColor {

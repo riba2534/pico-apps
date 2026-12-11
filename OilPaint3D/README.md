@@ -5,13 +5,12 @@
 <h1 align="center">OilPaint3D 立体油画世界</h1>
 
 <p align="center">
-  <strong>走进活着的 3D 厚涂油画世界：极光雪原 × 金秋森林</strong>
+  <strong>极光雪原 × 金秋森林 · 借火入画</strong>
   <br />
   512px 非预乘厚涂笔触图集 · 可步入北欧壁炉画室 · 空中 3D 油画挥笔与 L/R 方位空间声景
 </p>
 
 <p align="center">
-  <a href="https://github.com/riba2534/pico-apps/releases/download/v1.0.0/OilPaint3D-v1.0.0-debug.apk"><img src="https://img.shields.io/badge/Download-OilPaint3D%20v1.0.0%20APK-D97706?style=for-the-badge" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/Stage-Full%20Immersive-6366F1?style=for-the-badge" alt="Full Stage" />
   <img src="https://img.shields.io/badge/Spatial_SDK-6.3.4-00A8E8?style=for-the-badge" alt="Spatial SDK 6.3.4" />
   <a href="../README.md"><img src="https://img.shields.io/badge/Back-pico--apps-1E293B?style=for-the-badge" alt="Back to pico-apps" /></a>
@@ -25,16 +24,24 @@
 
 你可以第一人称走入画中，也可以随时一键「退后赏画（Step Back）」以 5.3m 旁观旅人手提暖灯走过雪脊或金秋林径；更可以步入北欧画室木屋围炉赏窗外极光，在秋日清溪原木小桥上听水流与林鸟，或抬手用右扳机在三维空间中凌空挥洒立体油画丝带。
 
-### 核心特性
+### 借火入画
 
-- **8 格 512px 大师画刀肌理与零黑边渲染**：8 核并行生成 `2048×1024` 非预乘厚涂笔触图集（平刷、宽刮刀、干刷飞白、羽刷、点彩等）与丝滑光晕图集，配合精确 IEC 61966-2-1 `sRGB → Linear` 色彩管线。
-- **Aurora 极光雪原 + 可步入北欧画室木屋**：同心旋转星夜天穹、青金流星、2,400 笔峡湾极光倒影、近场 0.6–4.2m 冰晶视差；木屋内含原木桁架、立体石砌壁炉与跳动火焰火星、~140 笔触微型极光画、三脚画架调色盘、冒热气陶杯、织毯上均匀呼吸的橘猫与透光冰霜窗格。
-- **Autumn wood 秋日森林 + 清溪木桥生态**：走廊相对晨雾与 120 道丁达尔光柱、蜿蜒金琥珀清溪与可行走拱形原木小桥（踩桥自动切换木板脚步声）、14 只拍翼飞鸟、110 簇毒蝇伞/鸡油菌蘑菇、220 簇点彩野花与 Hero Oak 巨橡板根。
-- **6DoF 空中厚涂画笔与方位化空间声景**：192 槽零 GC 3D 空中油画丝带（双击左扳机轻拂消融）、Aurora 极光涟漪 / Autumn 金秋落叶与花粉旋涡；15 个 44.1kHz 立体声 WAV 合成声景支持随头显朝向实时 L/R 方位平移（壁炉柴火、清溪水流、林鸟啁啾）。
+1. 选「借火入画」到画室，右扳机点画架右下的金盏，松开扳机。
+2. 从任一端按住右扳机沿亮点描线，画到另一端再松手。共三笔，方向影响极光的倾斜和流向，扳机压力影响油彩厚度、光幕宽度与亮度。每笔会显出一层水色。偏离后松手再试，左下青钮或「撤销一笔」可退回上一笔。
+3. 用「斜看油彩」和「窗边看光」近看画布和北窗，再选「去溪桥」。按住右扳机朝目标湾引流，三片叶中至少两片归湾即完成。可以「桥桩分流」换个角度观察，也可以「重试引流」。
+4. 「回画室赏画」看叶印。「再画一幅」会换一套路线与颜色，覆盖当前挑战进度。「自由画」回到空中画笔，单独清笔不影响画布。完成的笔触、挑战进度和结果保存在本机。中断的湿笔不计分，引流中退出应用会回到该轮起点。
+
+「辅助蘸金」「顺向描线」「反向描线」与左右湾按钮提供单手操作。辅助描线按时间在倾斜画布上逐点求交，使用相同的覆盖率、偏差与连续性判定。可暂停，失焦、断连与切景时取消手上未完成的笔触。
+
+### 两幅画卷
+
+- 雪原保留蓝斗篷旅人、提灯、雪脊、峡湾和三层极光。近松有起伏的枝脊和分叉，木屋里可以近看火光下的木纹、铜边、亚麻和颜料。
+- 秋林有林径、苔石、清溪和拱桥。水面、漂叶、绕桩流纹共用倾斜水面方程。
+- 两幅画共用 192 槽空中画笔，快挥按距离插值，清笔只加速已有笔触消退。壁炉、溪水与鸟声按实际头部位置和朝向做双声道方位混音。
 
 ## 实机画面
 
-> 以下截屏采自 PICO Space Pro（2560×1440 空间截屏，对应 R5 真机验收基线，Aurora 52–65 FPS / Autumn 55–87 FPS）；当前 `v1.0.0` 已进一步完成北欧画室木屋精修、星夜流星、秋林清溪木桥、飞鸟与微距花菇及双手柄 6DoF 空中画笔升维，源码已通过全部 25 项单测与 Lint 校验。
+下列图片是早期版本的头显截图，保留作构图参考。此处不标示当前版本的提交帧率。
 
 <p align="center">
   <img src="../assets/screenshots/oil-paint-3d/aurora-ridge.jpg" alt="Aurora 极光雪脊" width="820" />
@@ -65,51 +72,36 @@
 | 按键 / 动作 | 功能 | 视觉 / 声效 / 震动反馈 |
 | --- | --- | --- |
 | **左摇杆** | 相对头显朝向平滑漫游（径向死区 0.14 + 惯性启停） | 雪地 / 落叶 / 木屋及木桥木板脚步声 + 左右手交替轻震 |
-| **左 / 右握把** | 冲刺（Sprint） | 步频加快，与扳机彻底解耦 |
-| **右摇杆 左右** | **30° 舒适瞬转**（默认防眩晕）/ **平滑转向**（HUD 切换） | 围绕实时头显 XZ 位置旋转零公转眩晕 + 右手清脆轻震 |
+| **左 / 右握把** | 冲刺（Sprint） | 步频加快，与扳机分开控制 |
+| **右摇杆 左右** | **30° 舒适瞬转**（默认防眩晕）/ **平滑转向**（HUD 切换） | 围绕实时头显水平位置旋转 + 右手清脆轻震 |
 | **右摇杆 上下** | 无级调节 **退后赏画距离（`0m ↔ 5.3m ↔ 11.5m`）** | 木屋室内自动限制相机不穿墙 |
 | **右扳机 / 挥动** | **空中 3D 厚涂油画挥笔 + 场景诗意奇景**（HUD 射线自动隔离） | Aurora 极光幕涟漪与提灯暖晕；Autumn 卷起金秋落叶与 180 颗金色花粉旋涡 |
 | **左扳机** | 纯氛围静赏（提灯暖光 / 秋日微风）；**双击（≤0.38s）**消融全部空中笔触 | 柔和光尘消融 + 左手轻震 |
 | **右 `A` 键** | 跳跃 | 柔和抛物线重力 + 跳跃风声 + 起跳 / 落地触觉反馈 |
-| **左 `X` 键** | 轮换精选地标机位 | Aurora（雪脊 / 木屋 / 壁炉 / 双峰）<br>Autumn（林径 / 清溪木桥 / 阳光空地 / 密林光柱 / 红枫幽径） |
+| **左 `X` 键** | 轮换精选地标机位 | Aurora（雪脊 / 木屋 / 壁炉 / 画架 / 双峰）<br>Autumn（林径 / 清溪木桥 / 阳光空地 / 密林光柱 / 红枫幽径） |
 | **右 `B` 键** | **短按**：切换第一人称 ↔ 5.3m 退后赏画<br>**长按（0.55s）**：切换 Aurora ↔ Autumn wood | 长按 0.24s 轻触预告，0.55s 双手脉冲确认 + 切画钟声 |
-| **左 `Y` 键** | 显示 / 隐藏左下角自适应玻璃画室 HUD | 隐藏后获得 100% 纯净画卷视野 |
+| **左 `Y` 键** | 显示 / 隐藏左下角自适应玻璃画室 HUD | 无手柄时保留「展开画室」小按钮 |
 | **按压左 / 右摇杆** | 智能复位站位与朝向并重新居中 | 双手确认震动 |
 
-## 技术架构
+## 构建与验证
 
-| 模块 | 路径 | 说明 |
-| --- | --- | --- |
-| 油画算法与地形核 | `app/src/main/java/com/riba2534/oilpaint3d/oil/` | `OilMath` / `Noise`（8 格笔形场）、`OilColor`（三阶明暗、晨雾、线性解码）、`TerrainModels`（雪脊、木屋碰撞、秋溪木桥）、`Locomotion` |
-| 双手柄与交互物理池 | `app/src/main/java/com/riba2534/oilpaint3d/interaction/` | `StickAndTurnProcessor`、`ButtonGestureStateMachine`、`PanelRayGuard`、`SpatialBrushRingBuffer`（192 槽零 GC）、`SceneMagicSimulation` |
-| 程序化厚涂渲染 | `render/`、`scene/` | `BrushAtlas`（512px 笔触图集）、`SkyAndGroundTextures`（4K 天空）、`AuroraCabinBuilder`、`AuroraSceneBuilder`、`AutumnSceneBuilder`、`WandererBuilder` |
-| 空间声景与 SDK 绑定 | `audio/`、`OilPaintController.kt`、`content/HomeStage.kt`、`tools/gen_audio.py` | 双 `MediaPlayer` + 方位化鸟鸣 + 15 个 44.1kHz 程序化 WAV 音频 |
-
-## 构建与安装
-
-- **包名**：`com.riba2534.oilpaint3d`
-- **当前版本**：`v1.0.0`（`versionCode = 10000`）
-- **环境要求**：JDK 21、Android SDK（API 35）、PICO OS 6.3+
+应用包名为 `com.riba2534.oilpaint3d`，版本 `2.0.0`，版本号 `20000`。使用 JDK 21、Android SDK 35 和 PICO Spatial SDK 6.3.4。
 
 ```bash
 cd OilPaint3D
-export JAVA_HOME="<path-to-jdk-21>"
-export ANDROID_HOME="<path-to-android-sdk>"
-
-# 运行 JVM 单元测试（25 项）
-./gradlew :app:testDebugUnitTest --no-daemon
-
-# Android Lint 检查与构建 Debug APK
-./gradlew :app:lintDebug :app:assembleDebug --no-daemon
-
-# 安装并启动到 PICO Space Pro
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-# 或使用 pico-cli
-pico-cli app install app/build/outputs/apk/debug/app-debug.apk
-pico-cli app launch com.riba2534.oilpaint3d
+nice -n 10 ./gradlew --max-workers=2 --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+nice -n 10 ./gradlew --max-workers=2 --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
 ```
 
-## 版本记录与致谢
+- `:app:preBuild` 依赖 `:baker:bake`。构建机使用同一份 Kotlin 算法生成图集、地形与阴影、静态网格分块、地表底色和静态极光亮度层，输出到 `baker/build/generated/assets`。文件块带 CRC32 校验。读取失败时由本机算法重建对应内容。变更生成器后可用 `./gradlew :baker:bake --rerun-tasks` 强制重建。
+- 雪原在启动时加载，秋林首次进入时加载，同一进程重访复用已挂载的场景。两眼共享网格与细节层次。天空保留动态光丝、星光和流星，静态光幕并入天穹纹理。
+- `OilPaintScene` 记录读取、准备和挂载时间。`OilPaint3D` 的 `cached` 区分首次构建与进程内复用。`OilFrames` 以单调时钟记录更新间隔（微秒）、累计动态顶点写入字节数及失败次数。它衡量应用更新，与头显运行时刷新率、实际提交帧率分开解读。
+- 调试包在 `app/build/outputs/apk/debug/app-debug.apk`，未签名正式包在 `app/build/outputs/apk/release/app-release-unsigned.apk`。由仓库集成流程签名。
 
-- **v1.0.0**：首个开源打包版本，集成 512px 大师画刀笔触图集、Aurora 极光雪原与北欧画室木屋、Autumn wood 清溪木桥与微距生态、6DoF 空中画笔与空间声景（25/25 JVM 单测通过）。
-- **视觉灵感致谢**：立体厚涂油画与极光/秋林双主题概念致敬开源 Web 作品 **Oil paint**，全部 Kotlin/PICO Spatial SDK 程序化网格、笔触图集、木屋/生态建造器、音频与 6DoF 交互均为独立实现。
+## 代码与素材来源
+
+本应用改编了 Patch 的 [Oil paint](https://patch.gg/blendi/oil-paint) 部分程序化画法和场景代码。核对版本为 [上游仓库](https://git.patch.gg/blendi/oil-paint.git) 的 `804c65fa3a6c6fcdc732ed1bde450fd140cfb4e9`。上游代码版权为 Copyright (c) 2026 Patch，采用 MIT 许可。原作程序绘制的美术按[来源说明](https://patch.gg/blendi/oil-paint/files/LICENCE-NOTES.md)采用 CC0 1.0。
+
+- `oil/Noise.kt` 与 `oil/OilColor.kt` 包含对随机数、噪声、着色哈希、雾色和光照算法的移植。地形、场景布局、笔触及配色的对应路径见 [随包声明](app/src/main/assets/THIRD_PARTY_NOTICES.txt)。
+- [MIT 全文](app/src/main/assets/licenses/Patch-MIT.txt) 和 [CC0 1.0 全文](app/src/main/assets/licenses/CC0-1.0.txt) 随应用交付。未打包上游网页、截图、人物模型、动画、three.js 或 Rapier。
+- 本应用的 15 个音频由 [tools/gen_audio.py](tools/gen_audio.py) 合成。启动图标来自仓内 [oil-paint-3d.png](../assets/logos/oil-paint-3d.png)，采用单层原图及对应的距离场资源。
