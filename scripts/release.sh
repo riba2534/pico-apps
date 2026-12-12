@@ -4,6 +4,7 @@ set -euo pipefail
 # Build locally by default. GitHub publication always requires --publish.
 set +x
 umask 077
+shopt -u nocasematch
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_APPS=("AbyssalGarden" "CrimsonLoong" "OilPaint3D" "IPhoneDuo" "StarDrift" "HelloPico")
@@ -30,6 +31,7 @@ app_slug() {
     IPhoneDuo)     echo "iphone-duo" ;;
     StarDrift)     echo "star-drift" ;;
     SkyCoaster)    echo "sky-coaster" ;;
+    NeonHarbor)    echo "neon-harbor" ;;
     HelloPico)     echo "hello-pico" ;;
     *) echo "Unknown app: $1" >&2; return 1 ;;
   esac
@@ -38,12 +40,13 @@ app_slug() {
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/release.sh --games <vX.Y.Z> [options]  (five signed Release APKs)
-  scripts/release.sh --all <vX.Y.Z> [options]    (legacy six Debug APKs, same version, local only)
+  scripts/release.sh --games v2.0.0 [options]    (five signed Release APKs)
+  scripts/release.sh --all v1.0.0 [options]      (legacy six Debug APKs, same version, local only)
   scripts/release.sh --app <AppName> <vX.Y.Z> [--release] [options]
+  scripts/release.sh --app NeonHarbor v2.1.0 --release [options]  (stable, non-latest only)
 
 Apps:
-  AbyssalGarden | CrimsonLoong | OilPaint3D | StarDrift | SkyCoaster | IPhoneDuo | HelloPico
+  AbyssalGarden | CrimsonLoong | OilPaint3D | StarDrift | SkyCoaster | IPhoneDuo | HelloPico | NeonHarbor
 
 Release signing:
   Set PICO_KEYSTORE and PICO_KEY_ALIAS for the existing v1.0.0 sideload identity.
@@ -122,6 +125,9 @@ check_apk() {
        grep -E 'android:(debuggable|testOnly)\(' <<<"$manifest" | grep -Evq '=\(type 0x12\)0x0$'; then
       die "$app: debuggable or test-only APK"
     fi
+    if [[ "$app" == NeonHarbor && ( "$manifest" == *"$package.Replay"* || "$manifest" == *"$package.DEBUG_REPLAY"* ) ]]; then
+      die "$app: debug replay in Release"
+    fi
     "$TOOLS/zipalign" -c -P 16 4 "$apk"
   elif [[ "$badging" != *application-debuggable* ]]; then
     die "$app: expected a Debug APK"
@@ -129,10 +135,14 @@ check_apk() {
 }
 
 sign_apk() {
-  local src="$1" dst="$2" signature
+  local src="$1" dst="$2"
   printf '%s\n' "$signing_password" | "$TOOLS/apksigner" sign \
     --ks "$PICO_KEYSTORE" --ks-key-alias "$PICO_KEY_ALIAS" --ks-pass stdin \
     --v4-signing-enabled false --out "$dst" "$src"
+}
+
+check_signer() {
+  local dst="$1" signature
   signature="$("$TOOLS/apksigner" verify --verbose --print-certs "$dst")"
   if ! grep -Fxq 'Number of signers: 1' <<<"$signature" ||
      ! grep -Fxq "Signer #1 certificate SHA-256 digest: $V1_SIGNER" <<<"$signature"; then
@@ -140,6 +150,45 @@ sign_apk() {
   fi
   echo "    Verified v1.0.0 sideload signer (Android Debug): $V1_SIGNER"
 }
+
+# Resolve the existing parent, including symlinks, without creating the requested directory.
+physical_path() (
+  local path="${1%/}" tail="" part
+  while [[ ! -d "$path" ]]; do
+    part="${path##*/}"
+    [[ "$part" != .. && ! -L "$path" ]] || die "Unresolved output path: $1"
+    [[ -z "$part" || "$part" == . ]] || tail="/$part$tail"
+    path="${path%/*}"
+    path="${path:-/}"
+  done
+  cd -P -- "$path"
+  printf '%s\n' "${PWD%/}$tail"
+)
+
+check_harbor_output() (
+  local out build
+  out="$(physical_path "$OUT_DIR")"
+  build="$(physical_path "$ROOT_DIR/NeonHarbor/app/build")"
+  shopt -s nocasematch
+  [[ "$out/" != "$build/"* && "$build/" != "$out/"* ]] ||
+    die "NeonHarbor output overlaps the Gradle build"
+)
+
+# Match the exact two entries and the in-memory digest, including after the last remote check.
+check_harbor_pair() (
+  [[ ! -L "$OUT_DIR" ]] || die "Unexpected staging symlink"
+  cd "$OUT_DIR"
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  local files=(*) apk="${ASSETS[0]##*/}" name
+  [[ ${#files[@]} -eq 2 && -f "$apk" && ! -L "$apk" && -f "$1" && ! -L "$1" ]] ||
+    die "Unexpected NeonHarbor staging contents"
+  for name in "${files[@]}"; do
+    [[ "$name" == "$apk" || "$name" == "$1" ]] || die "Unexpected filename: $name"
+  done
+  printf '%s\n' "${CHECKSUMS[0]}" | cmp -s - "$1" || die "NeonHarbor checksum list changed"
+  [[ "$(sha256_file "$apk")" == "${CHECKSUMS[0]}" ]] || die "NeonHarbor APK changed"
+)
 
 check_publish_target() {
   local changes refs
@@ -246,9 +295,11 @@ VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[
 APPS=()
 if [[ "$MODE" != "app" ]]; then
   if [[ "$MODE" == games ]]; then
+    [[ "$VERSION" == v2.0.0 ]] || die "Use --games v2.0.0"
     APPS=("${GAMES[@]}")
     VARIANT=release
   else
+    [[ "$VERSION" == v1.0.0 ]] || die "Use --all v1.0.0"
     [[ "$VARIANT" == debug ]] || die "Use --games or --app for Release builds"
     APPS=("${ALL_APPS[@]}")
   fi
@@ -257,7 +308,14 @@ if [[ "$MODE" != "app" ]]; then
   [[ -z "$MARK_LATEST" ]] && MARK_LATEST="true"
 else
   SLUG="$(app_slug "$TARGET_APP")"
-  APPS=("$TARGET_APP")
+  if [[ "$TARGET_APP" == NeonHarbor || "$VERSION_CODE" == 20100 ]]; then
+    [[ "$TARGET_APP" == NeonHarbor && "$VERSION" == v2.1.0 && "$VARIANT" == release ]] ||
+      die "Use --app NeonHarbor v2.1.0 --release"
+    [[ -z "$MARK_LATEST" && "$PRERELEASE" == 0 ]] || die "NeonHarbor is stable and non-latest"
+    APPS=(NeonHarbor)
+  else
+    APPS=("$TARGET_APP")
+  fi
   TAG="${SLUG}-${VERSION}"
   TITLE="${TARGET_APP} ${VERSION}"
   [[ -z "$MARK_LATEST" ]] && MARK_LATEST="false"
@@ -278,6 +336,7 @@ if [[ -z "$OUT_DIR" ]]; then
 fi
 [[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
 require_absent "$OUT_DIR"
+if [[ "$TARGET_APP" == NeonHarbor ]]; then check_harbor_output; fi
 for app in "${APPS[@]}"; do
   [[ -x "$ROOT_DIR/$app/gradlew" ]] || die "Missing Gradle project: $app"
 done
@@ -341,18 +400,30 @@ for app in "${APPS[@]}"; do
     exit 1
   fi
 
+  if [[ "$app" == NeonHarbor ]]; then
+    [[ ! -L "$apk_src" ]] || die "Unexpected APK symlink"
+    source_digest="$(sha256_file < "$apk_src")"
+  fi
   check_apk "$apk_src" "$app"
   require_absent "$apk_dst"
   if [[ "$VARIANT" == release ]]; then
     grep -Fq '"outputFile": "app-release-unsigned.apk"' "$apk_dir/output-metadata.json" ||
       die "$app: unexpected Gradle release output"
+    if [[ "$app" == NeonHarbor ]]; then
+      [[ ! -L "$apk_src" && "$(sha256_file < "$apk_src")" == "$source_digest" ]] ||
+        die "NeonHarbor build changed during verification"
+    fi
     sign_apk "$apk_src" "$apk_dst"
-    check_apk "$apk_dst" "$app"
   else
     cp "$apk_src" "$apk_dst"
   fi
-  # Pin the checked bytes now, before the next Gradle build can change them.
+  # Pin the bytes before the verifiers open the signed APK.
+  [[ -f "$apk_dst" && ! -L "$apk_dst" ]] || die "Expected a regular APK"
   checksum="$(cd "$OUT_DIR" && sha256_file "${apk_dst##*/}")"
+  if [[ "$VARIANT" == release ]]; then
+    check_signer "$apk_dst"
+    check_apk "$apk_dst" "$app"
+  fi
   CHECKSUMS+=("$checksum")
   ASSETS+=("$apk_dst")
   echo "    Staged: $(basename "$apk_dst") ($(du -h "$apk_dst" | awk '{print $1}'))"
@@ -383,17 +454,27 @@ echo "==> Generating SHA256SUMS.txt ..."
   set -C
   printf '%s\n' "${ordered[@]}" > .SHA256SUMS.tmp
   sha256_file -c .SHA256SUMS.tmp
+  if [[ "$TARGET_APP" == NeonHarbor ]]; then
+    # Leave the manifest temporary until both the target and staged files are reconfirmed.
+    if (( PUBLISH )); then check_publish_target; fi
+    check_harbor_pair .SHA256SUMS.tmp
+  fi
   mv .SHA256SUMS.tmp SHA256SUMS.txt
 )
 ASSETS+=("$OUT_DIR/SHA256SUMS.txt")
-cat "$OUT_DIR/SHA256SUMS.txt"
+if [[ "$TARGET_APP" == NeonHarbor ]]; then
+  check_harbor_pair SHA256SUMS.txt
+  printf '%s\n' "${CHECKSUMS[0]}"
+else
+  cat "$OUT_DIR/SHA256SUMS.txt"
+fi
 
 if [[ "$PUBLISH" -eq 0 ]]; then
   echo "==> Dry run complete. Artifacts staged in: $OUT_DIR"
   exit 0
 fi
 
-check_publish_target
+if [[ "$TARGET_APP" != NeonHarbor ]]; then check_publish_target; fi
 echo "==> Publishing GitHub Release $TAG (commit ${COMMIT_SHA:0:7}) ..."
 
 GH_ARGS=(release create "$TAG" "${ASSETS[@]}" --title "$TITLE" --target "$COMMIT_SHA" --repo "github.com/$REPO")
@@ -410,5 +491,6 @@ else
   GH_ARGS+=(--latest=false)
 fi
 
+if [[ "$TARGET_APP" == NeonHarbor ]]; then check_harbor_pair SHA256SUMS.txt; fi
 gh "${GH_ARGS[@]}"
 echo "==> Release $TAG published successfully."
