@@ -1,16 +1,20 @@
 package com.riba2534.abyssalgarden
 
 import com.riba2534.abyssalgarden.garden.DetailTier
+import com.riba2534.abyssalgarden.garden.TourSpline
 import com.riba2534.abyssalgarden.garden.Vec3
 import com.riba2534.abyssalgarden.garden.Viewpoints
 import com.riba2534.abyssalgarden.render.AbymPayload
 import com.riba2534.abyssalgarden.render.BinaryMeshLoader
 import com.riba2534.abyssalgarden.render.CellDisplay
 import com.riba2534.abyssalgarden.render.ReefCell
+import com.riba2534.abyssalgarden.render.ReefVisibility
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -53,6 +57,60 @@ class ReefReliefTest {
             assertEquals(far.indexCount/3,count(40.1f))
             assertEquals(near.indexCount/3,count(39.9f))
             assertEquals(near.indexCount/3, cell.update(point,DetailTier.HIGH,Vec3.FORWARD))
+        }
+    }
+
+    @Test fun wormCrownsStayInTheOriginalReefCells() {
+        val roots = mutableMapOf<Float, Int>()
+        for ((asset, cells) in listOf("reef_micro_core" to 5, "reef_micro_extra" to 4)) {
+            val parts = records(asset)
+            assertEquals(cells * 2, parts.size)
+            parts.forEachIndexed { i, mesh ->
+                assertEquals(i % 2 == 1, mesh.distant)
+                assertTrue(mesh.vertexCount <= 65535 && mesh.indexCount <= 30000 * 3)
+                assertEquals(mesh.indexCount * 2, mesh.indexByteLength)
+                val indices = ByteBuffer.wrap(mesh.rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+                indices.position(mesh.indexByteOffset)
+                repeat(mesh.indexCount) {
+                    assertTrue((indices.short.toInt() and 65535) < mesh.vertexCount)
+                }
+                if (!mesh.distant) mesh.vertices { v ->
+                    if (v[6] == 9f / 12f) {
+                        val seed = v[7]
+                        // Each refined vane has a single root at the shaft.
+                        val root = v[10] == 2.6f && v[8] == .815f
+                        roots[seed] = (roots[seed] ?: 0) + if (root) 1 else 0
+                    }
+                }
+            }
+        }
+        // Four worms per colony. The distant sites retain the original ribbon.
+        assertEquals(mapOf(0 to 77, 144 to 23, 180 to 8), roots.values.groupingBy { it }.eachCount())
+    }
+
+    @Test fun curledCrownsDoNotCullTheirNeighboursEarlyOnEitherLeg() {
+        val route = TourSpline()
+        val start = route.sampleAtTime(0f).position
+        // These two tiles used to lose a few centimetres of coverage when
+        // replacing the ribbon by individual vanes. Both contain other life.
+        val visible = mutableSetOf<String>()
+        fun tile(asset: String, index: Int, tier: Int): ReefCell {
+            val meshes = records(asset)
+            return ReefCell(meshes[index], meshes[index + 1], tier, 86f, start) { _, shown ->
+                if (shown) visible.add(asset)
+                CellDisplay { if (it) visible.add(asset) else visible.remove(asset) }
+            }
+        }
+        val cells = listOf(tile("reef_micro_core", 2, 0), tile("reef_micro_extra", 6, 1))
+        val visibility = ReefVisibility(cells, start)
+        for (frame in 0..3396) {
+            val pose = route.sampleAtTime(frame / 30f)
+            val forward = Vec3(sin(pose.yaw), 0f, -cos(pose.yaw))
+            visibility.updateCells(pose.position, DetailTier.HIGH, forward)
+            when (frame) {
+                1429, 3249 -> assertTrue("core at frame $frame", "reef_micro_core" in visible)
+                3396 -> assertTrue("extra at frame $frame", "reef_micro_extra" in visible)
+            }
         }
     }
 

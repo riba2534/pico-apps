@@ -429,7 +429,8 @@ class DeepDiveTest {
         val visibility = ReefVisibility(cells, start)
         assertEquals(101, cells.size)
         assertEquals(48, cells.count { it.deferredTriangles != 0 })
-        assertEquals(126435 + 48*9, cells.sumOf { it.deferredTriangles })
+        // At the sanctuary, only two micro-reef alternates are deferred.
+        assertEquals(117863 + 5445 + 3555, cells.sumOf { it.deferredTriangles })
         val initial = uploaded.size
         streaming = true
         visibility.applyDetailTier(DetailTier.LOW)

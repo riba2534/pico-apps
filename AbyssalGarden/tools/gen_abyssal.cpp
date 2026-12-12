@@ -355,6 +355,8 @@ struct MeshOut {
     uint32_t flags = 0; // 0: 48B (P,N,C,UV0), 1: 56B (+UV1), 3: 72B (+UV1+UV2f4)
     std::vector<float> verts;
     std::vector<uint32_t> indices;
+    // Coverage only. Never uploaded or included in the simplifier.
+    std::vector<V3> boundsPoints;
 
     int strideFloats() const { return flags == 0 ? 12 : (flags == 1 ? 14 : 18); }
     uint32_t vertCount() const { return (uint32_t)(verts.size() / strideFloats()); }
@@ -386,11 +388,13 @@ struct MeshOut {
         V3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
         int sf = strideFloats();
         uint32_t vc = vertCount();
-        for (uint32_t i = 0; i < vc; ++i) {
-            float x = verts[i * sf], y = verts[i * sf + 1], z = verts[i * sf + 2];
+        auto include = [&](float x, float y, float z) {
             mn.x = std::min(mn.x, x); mn.y = std::min(mn.y, y); mn.z = std::min(mn.z, z);
             mx.x = std::max(mx.x, x); mx.y = std::max(mx.y, y); mx.z = std::max(mx.z, z);
-        }
+        };
+        for (uint32_t i = 0; i < vc; ++i)
+            include(verts[i * sf], verts[i * sf + 1], verts[i * sf + 2]);
+        for (auto p : boundsPoints) include(p.x, p.y, p.z);
         if (vc == 0) { mn = {-1, -1, -1}; mx = {1, 1, 1}; }
         V3 center{(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
         V3 half{std::max((mx.x - mn.x) * 0.5f + padExtent, 0.1f),
@@ -473,6 +477,10 @@ struct MeshOut {
                 }
                 m.indices.push_back(it->second);
             }
+        }
+        for (auto p : boundsPoints) {
+            auto cell = tiles.find({std::floor(p.x / width + 0.5f), std::floor(p.z / width + 0.5f)});
+            if (cell != tiles.end()) cell->second.mesh.boundsPoints.push_back(p);
         }
         std::ofstream stream(path, std::ios::binary);
         for (auto& [key, tile] : tiles) tile.mesh.writeLevels(stream, pad, step, false, width);
@@ -2164,7 +2172,7 @@ static RawGeo makeGlowMushrooms(int seed) {
 }
 
 // Spiral Christmas-Tree Feather Tube Worms (mat = 9/12, calcareous tube + 3-tier spiral feathery crown)
-static RawGeo makeTubeWorms(int seed) {
+static RawGeo makeTubeWorms(int seed, int detail) {
     Rng rng; rng.seed(460 + seed * 19);
     RawGeo g;
     const int worms = 4;
@@ -2181,6 +2189,64 @@ static RawGeo makeTubeWorms(int seed) {
             {ox + lx * 0.85f, h * 0.80f, oz + lz * 0.85f},
             {ox + lx, h, oz + lz}
         };
+        if (detail > 0) {
+            // A flared tube lip with a continuous shaft up the spiral.
+            const V3 top = pts.back();
+            const V3 up{0,1,0};
+            const V3 rim = pts[2]*0.21f + top*0.79f;
+            pts.insert(pts.end()-1, rim);
+            pts.push_back(top + up*.009f);
+            pts.push_back(top + up*.10f);
+            pts.push_back(top + up*.212f);
+            const float radius[] = {.038f,.034f,.029f,.025f,.034f,.012f,.008f,.004f};
+            const float shade[] = {.39f,.703f,.773f,.68f,.838f,.83f,.86f,.96f};
+            g.tube(pts, [&](int i){return radius[i];}, 6, true, [&](int i){return shade[i];});
+            // Each radiole starts inside the tube. A curved vane curls away
+            // from the stalk and narrows again at the luminous, rounded tip.
+            const bool fine = detail == 2;
+            const int count = fine ? 45 : 36;
+            for (int i = 0; i < count; ++i) {
+                const float t = float(i)/(count-1);
+                const float ripple = std::sin(1.13f*i + .32f*w);
+                const float a = t*TAU*3.f + w*1.3f + .029f*ripple;
+                const float r = (.157f - .108f*t) * (.925f + .08f*std::sin(4.1f*i+w));
+                const float curl = std::sin(11.f*t + w*1.2f);
+                const float neck = .209f*t;
+                const float reach = .021f + .009f*ripple + .003f*t;
+                auto emit = [&](float x, float lateral, float y, float light) {
+                    const float b = a + .49f*x + .19f*curl*x*x;
+                    const float edge = r*lateral;
+                    return g.v(top.x+r*x*std::cos(b)-edge*std::sin(b),
+                        top.y+neck+y+reach*x*x+.009f*std::sin(4.0f*x-3.f*t)*x+.096f*edge*curl,
+                        top.z+r*x*std::sin(b)+edge*std::cos(b),light);
+                };
+                const auto j = emit(.02f,0,0,.815f);
+                if (fine) {
+                    emit(.395f,-.086f,-.003f,.752f);
+                    emit(.38f,.004f,.001f,.935f);
+                    emit(.388f,.09f,-.003f,.803f);
+                    emit(.722f,-.120f,.005f,.83f);
+                    emit(.744f,.009f,.011f,.985f);
+                    emit(.694f,.094f,.003f,.756f);
+                    emit(.957f,-.061f,.010f,.84f);
+                    emit(.936f,.075f,.007f,.871f);
+                    emit(1.f,0,.012f,.99f);
+                    g.tri(j,j+1,j+2);
+                    g.tri(j,j+2,j+3);
+                    g.quad(j+1,j+4,j+5,j+2);
+                    g.quad(j+2,j+5,j+6,j+3);
+                    g.tri(j+4,j+7,j+5); g.tri(j+5,j+7,j+8);
+                    g.tri(j+5,j+8,j+6); g.tri(j+7,j+9,j+8);
+                } else {
+                    emit(.64f,-.158f,.002f,.69f);
+                    emit(.60f,.15f,-.002f,.765f);
+                    emit(1.f,0,.002f,.90f);
+                    g.tri(j,j+1,j+2); g.tri(j+1,j+3,j+2);
+                }
+            }
+            continue;
+        }
+
         g.tube(pts, [](int i) { return 0.038f - i * 0.004f; }, 6, false, [](int i) { return 0.15f + i * 0.06f; });
 
         // Delicate 3-tier helical feathery radioles crown (vao = 0.72..1.00 vibrant luminous plume!)
@@ -2336,7 +2402,8 @@ static MeshOut makeManta() {
 
 // Append transformed RawGeo into MeshOut
 static void appendGeo(MeshOut& out, const RawGeo& g, const std::vector<V3>& norms,
-                      V3 pos, V4 quat, float scale, float matNorm, float seed, float skyOcc, float bobAmp = 0.0f) {
+                      V3 pos, V4 quat, float scale, float matNorm, float seed, float skyOcc,
+                      float bobAmp = 0.0f, float detailScale = 1.0f) {
     uint32_t base = out.vertCount();
     for (size_t i = 0; i < g.pos.size(); ++i) {
         V3 wp = pos + qRot(quat, g.pos[i] * scale);
@@ -2344,7 +2411,7 @@ static void appendGeo(MeshOut& out, const RawGeo& g, const std::vector<V3>& norm
         float ao = clampf(g.aux[i], 0.05f, 1.0f);
         // UV0.v may be flipped by the material graph. Only floating rocks
         // carry non-zero heave, packed into the scale component above one.
-        out.addVert(wp, wn, {matNorm, seed, ao, skyOcc}, {1.0f + bobAmp, 0.0f});
+        out.addVert(wp, wn, {matNorm, seed, ao, skyOcc}, {detailScale + bobAmp, 0.0f});
     }
     for (uint32_t id : g.idx) out.indices.push_back(base + id);
 }
@@ -3432,8 +3499,14 @@ int main(int argc, char** argv) {
 
     RawGeo mushVar[2] = {makeGlowMushrooms(1), makeGlowMushrooms(2)};
     std::vector<V3> mushNorm[2] = {mushVar[0].computeNormals(), mushVar[1].computeNormals()};
-    RawGeo wormVar[2] = {makeTubeWorms(1), makeTubeWorms(2)};
-    std::vector<V3> wormNorm[2] = {wormVar[0].computeNormals(), wormVar[1].computeNormals()};
+    RawGeo wormVar[3][2];
+    std::vector<V3> wormNorm[3][2];
+    for (int detail = 0; detail < 3; ++detail) {
+        for (int variant = 0; variant < 2; ++variant) {
+            wormVar[detail][variant] = makeTubeWorms(1 + variant, detail);
+            wormNorm[detail][variant] = wormVar[detail][variant].computeNormals();
+        }
+    }
     RawGeo clamVar[2] = {makePearlClam(1), makePearlClam(2)};
     std::vector<V3> clamNorm[2] = {clamVar[0].computeNormals(), clamVar[1].computeNormals()};
 
@@ -3532,8 +3605,19 @@ int main(int argc, char** argv) {
             if (!fp.valid) continue;
             V3 up = norm3({fp.normal.x * 0.65f, fp.normal.y + 1.0f, fp.normal.z * 0.65f});
             int vi = i & 1;
-            appendGeo(dst, wormVar[vi], wormNorm[vi], {x, fp.yPlace, z},
-                      qMul(qFromUp(up), qAxis({0, 1, 0}, rng.next() * TAU)), sc, 9.0f / 12.0f, rng.next(), sampleVol({x, fp.yCenter + 0.6f, z}).y);
+            // Bake the crown once per colony, independent of the eye and runtime tier.
+            const int detail = nearVP(x, z, 4.3f) ? 2 : nearVP(x, z, 8.2f) ? 1 : 0;
+            const float sky = sampleVol({x, fp.yCenter + 0.6f, z}).y;
+            const V3 origin{x, fp.yPlace, z};
+            const V4 rotation = qMul(qFromUp(up), qAxis({0, 1, 0}, rng.next() * TAU));
+            // ReefCell uses the near box to schedule the whole tile. Keep the
+            // ribbon's extent even where the new plume curls back inwards.
+            if (detail) {
+                for (auto p : wormVar[0][vi].pos)
+                    dst.boundsPoints.push_back(origin + qRot(rotation, p * sc));
+            }
+            appendGeo(dst, wormVar[detail][vi], wormNorm[detail][vi], origin, rotation, sc, 9.0f / 12.0f,
+                      rng.next(), detail ? sky * .17f : sky, 0.0f, detail ? 2.6f : 1.0f);
         }
         for (int i = 0; i < nClam; ++i) {
             float ang = rng.next() * TAU, r = std::sqrt(rng.next()) * rad;
