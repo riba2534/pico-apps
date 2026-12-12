@@ -4,6 +4,14 @@
 
 适配目标为 PICO Space Pro（B3110）、PICO OS 6.3.1 和 Spatial SDK 6.3.4，使用 Kotlin 全沉浸 Full Stage。包名为 `com.riba2534.lanternlanes`，版本为 `2.2.0`（20200）。应用离线运行。
 
+[安装与启动](#安装与启动) · [第一球](#第一球) · [退出与本机记录](#退出与本机记录) · [实机画面](#实机画面) · [构建与测试](#构建与测试)
+
+## 安装与启动
+
+从 [v2.2.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v2.2.0)选取 [LanternLanes-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/LanternLanes-v2.2.0-release.apk) 和 [SHA256SUMS.txt](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/SHA256SUMS.txt)。按[核验与安装说明](../README.md#快速安装到-pico-头显)单独安装。发行包关闭调试，未设置仅供测试标记，沿用首版 Android 开发证书（Android Debug）签名，仅供侧载，未使用商店签名。
+
+从头显应用库打开「流光保龄球」，等左侧操作台显示「十格赛 1 / 10」。跟着上面的取球和出手提示投第一球，想练补中可在「模式与重开」里选「补中练习」。
+
 ## 第一球
 
 1. 清出手边空间，系好腕带，面朝舒适方向按下摇杆校准。站姿和坐姿都可以，全程原地操作。
@@ -34,6 +42,24 @@
 整局结束时，超过原纪录的成绩会写入本机。四个模式各有独立的实投榜和辅助榜。双人模式按两位选手各自的投球方式归榜，同一榜只保留最高分。练习和残局记录一局内的清台次数。声振和坐姿偏好在切换时单独保存。
 
 记录沿用应用私有的 `lanes` 偏好文件，按模式名加 `_live`（实投）或 `_aid`（辅助）区分最佳成绩，`quiet` 和 `seated` 保存两项偏好。保留应用数据的兼容升级可继续读取这些值。应用不提供云同步，偏好文件排除在备份和设备迁移之外。清除应用数据或卸载会丢失本机记录。
+
+## 实机画面
+
+以下为 PICO Space Pro 静置、无人佩戴时的 2.2.0 开发版截屏。操作台、辅助发球和球瓶碰撞分别取景。
+
+<p align="center">
+  <img src="../assets/screenshots/lantern-lanes/controls.png" alt="左侧操作台显示十格赛第一格、出手提示和模式按钮" width="820" /><br />
+  操作台、十格计分和出手提示 · 调试正对操作台
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="../assets/screenshots/lantern-lanes/release.png" alt="蓝色球从球架旁送向中间球道" width="420" /><br />面板辅助发球 · 辅助演示</td>
+    <td align="center"><img src="../assets/screenshots/lantern-lanes/chain.png" alt="蓝球碰到中间球道的白色球瓶，部分球瓶正在倾倒" width="420" /><br />球瓶连倒瞬间 · 固定机位分段回放</td>
+  </tr>
+</table>
+
+操作台显示十格赛第一格和出手提示。球瓶连倒取自固定机位的分段物理回放，画面只记录了碰撞瞬间，不能据此判断这一球的最终成绩或真人投球表现。
 
 ## 实现
 
