@@ -2,6 +2,7 @@ package com.riba2534.skycoaster
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.*
 import com.pico.spatial.core.ecs.Entity
@@ -13,10 +14,8 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.riba2534.skycoaster.model.*
 import com.riba2534.skycoaster.render.*
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.nio.ByteBuffer
 import kotlin.math.*
-
-enum class Command { GO, PAUSE, RESET, CENTER, MODE, CHALLENGE, SHADE, SHOT, FREEZE }
 
 data class Panel(val phase: Phase=Phase.PLATFORM, val mode: Mode=Mode.CALM, val challenge: Boolean=false,
                  val shade: Boolean=true,val notice: String="",val speed: Int=0,val height: Int=0,
@@ -29,9 +28,8 @@ class Engine(context: Context) {
     private val prefs=context.getSharedPreferences("summit",Context.MODE_PRIVATE)
     val hmd=HMDTrackingProvider()
     val pads=ControllerTrackingProvider()
-    val edges=Edges()
-    private val commands=ConcurrentLinkedQueue<Command>()
-    private val frames=FrameLog()
+    private val controls=RideInput(ride,::command)
+    private val frames=if(BuildConfig.DEBUG) FrameLog() else null
     var ticket by mutableStateOf(Panel())
         private set
     var meter by mutableStateOf(Panel(phase=Phase.LOCKING))
@@ -66,24 +64,22 @@ class Engine(context: Context) {
 
     fun post(c: Command) {
         blockTriggerUntil=SystemClock.elapsedRealtimeNanos()+225_000_000L
-        commands.offer(c)
+        controls.post(c)
     }
     fun lostFocus() {
-        sound.pause(); edges.clear()
-        commands.clear(); post(Command.FREEZE)
+        controls.lostFocus()
+        blockTriggerUntil=SystemClock.elapsedRealtimeNanos()+225_000_000L
+        sound.pause()
     }
 
     fun input(c: ControllerActionData) {
         if(!active || !focused) return
         val l=c.left; val r=c.right
-        var flags=0
-        if(r.aButtonPressed || l.xButtonPressed) flags=flags or Edges.ACTION
-        if(r.bButtonPressed || l.yButtonPressed) flags=flags or Edges.PAUSE
-        if(r.thumbstickPressed || l.thumbstickPressed) flags=flags or Edges.CENTER
-        if(l.triggerPressed || r.triggerPressed || l.triggerValue>.65f || r.triggerValue>.65f)
-            flags=flags or Edges.PHOTO
+        val left=Edges.mask(l.xButtonPressed,l.yButtonPressed,l.thumbstickPressed,l.triggerPressed || l.triggerValue>.65f)
+        val right=Edges.mask(r.aButtonPressed,r.bButtonPressed,r.thumbstickPressed,r.triggerPressed || r.triggerValue>.65f)
         val now=SystemClock.elapsedRealtimeNanos()
-        edges.offer(flags,now); padTime=now
+        padTime=now
+        controls.offer(left,right,now)
     }
 
     private fun vibrate(level: Int,ms: Int) {
@@ -94,7 +90,7 @@ class Engine(context: Context) {
             haptic?.invoke(pulse,HandController.Right)
         }
     }
-    private fun command(c: Command,pad: Boolean=false) {
+    private fun command(c: Command,pad: Boolean) {
         if(c==Command.FREEZE) { ride.pause("应用失焦"); return }
         if(c==Command.CENTER) { centering=true; return }
         if(!tracked || !active || !focused) return
@@ -198,17 +194,11 @@ class Engine(context: Context) {
         if(tracked!=prevTracked) {
             Log.i("Sky47","tracking=$tracked active=$active focused=$focused")
             prevTracked=tracked
-            if(!tracked) edges.clear()
+            if(!tracked) controls.clearButtons()
         }
         val old=ride.phase
-        while(true) command(commands.poll() ?: break)
-        val bits=edges.consume(now)
-        if(bits and Edges.CENTER!=0) command(Command.CENTER)
-        if(bits and Edges.PAUSE!=0) command(Command.PAUSE)
-        else if(bits and Edges.ACTION!=0) command(if(ride.moving) Command.SHOT else Command.GO,true)
-        else if(bits and Edges.PHOTO!=0 && ride.phase==Phase.MOVING && !overMeter &&
-            now>=blockTriggerUntil && now-lastTrigger>220_000_000L)
-            command(Command.SHOT)
+        val triggerAllowed=!overMeter && now>=blockTriggerUntil && now-lastTrigger>220_000_000L
+        controls.dispatch(now,triggerAllowed,dt,padRequired && now-padTime>Edges.TIMEOUT)
         if(old!=ride.phase || !ride.moving) lastTrigger=now
         val recenter=if(centering && tracked) SeatReference.capture(p,look,inspect) else null
         if(recenter!=null) {
@@ -234,11 +224,11 @@ class Engine(context: Context) {
         if(ride.moving && !locked && ride.restraint>=1) {
             locked=true; sound.cue("latch"); vibrate(120,72)
         }
-        val saved=if(trace) SystemClock.elapsedRealtimeNanos() else 0L
+        val saved=if(BuildConfig.DEBUG) SystemClock.elapsedRealtimeNanos() else 0L
         val elapsed=if(old==Phase.PAUSED || !active || !focused || !tracked) .0 else min(dt,.08)
         val f=renderer.render(ride,seat.origin,seat.heading,if(tracked) p else seat.origin,
             if(tracked) q else seat.heading,elapsed)
-        val rendered=if(trace) SystemClock.elapsedRealtimeNanos() else 0L
+        val rendered=if(BuildConfig.DEBUG) SystemClock.elapsedRealtimeNanos() else 0L
         val right=f.attitude(ride.mode.tilt,ride.mode.roll)*(seat.heading.inverse()*(q*X))
         if(ride.phase==Phase.MOVING) {
             val joint=(ride.renderDistance*Way.SECTORS*8/ride.track.length).toInt()
@@ -247,21 +237,29 @@ class Engine(context: Context) {
                 vibrate(22+(ride.speed*1.6).toInt(),18); lastJoint=joint
             }
         }
-        sound.update(ride,f,right,elapsed)
-        val mixed=if(trace) SystemClock.elapsedRealtimeNanos() else 0L
-        val previousPanel=if(!trace) null else if(ride.moving) meter else ticket
+        val queued=sound.update(ride,f,right,elapsed)
+        val mixed=if(BuildConfig.DEBUG) SystemClock.elapsedRealtimeNanos() else 0L
+        val previousPanel=if(!BuildConfig.DEBUG) null else if(ride.moving) meter else ticket
         if(trace) { transitionStart=now; awaiting=ride.phase }
         panels(f,now,recenter!=null)
-        if(trace) {
+        if(BuildConfig.DEBUG) {
             val end=SystemClock.elapsedRealtimeNanos()
-            val reused=previousPanel==if(ride.moving) meter else ticket
-            if(reused) awaiting=null
-            Log.i("Sky47","switch=$old->${ride.phase} us inputSim=${(simulated-now)/1000} " +
-                "audioGate=${(audio-simulated)/1000} eventsSave=${(saved-audio)/1000} " +
-                "scene=${(rendered-saved)/1000} mixQueue=${(mixed-rendered)/1000} " +
-                "panels=${(end-mixed)/1000} total=${(end-now)/1000} reused=$reused")
+            val reused=previousPanel===(if(ride.moving) meter else ticket)
+            if(trace) {
+                if(reused) awaiting=null
+                Log.i("Sky47","switch=$old->${ride.phase} us inputSim=${(simulated-now)/1000} " +
+                    "audioGate=${(audio-simulated)/1000} eventsSave=${(saved-audio)/1000} " +
+                    "scene=${(rendered-saved)/1000} mixQueue=${(mixed-rendered)/1000} " +
+                    "panels=${(end-mixed)/1000} total=${(end-now)/1000} reused=$reused")
+            }
+            if(dt>0) {
+                val flags=(if(ride.phase==Phase.MOVING) 1 else 0) or (if(trace) 2 else 0) or
+                    (if(lastPanel==now) 4 else 0) or (if(!reused) 8 else 0) or
+                    (if(queued) 16 else 0) or (if(renderer.changedProperties) 32 else 0)
+                frames?.push(dt,f,ride,renderer.activeRails,flags,
+                    end-now,rendered-saved,mixed-rendered,end-mixed)
+            }
         }
-        if(BuildConfig.DEBUG && dt>0) frames.push(dt,f,ride,renderer.activeRails,(p-seat.origin).length())
     }
 }
 
@@ -273,12 +271,20 @@ class CoasterSystem : com.pico.spatial.core.ecs.System() {
 /** Unclamped monotonic update gaps, independent of physics time or compositor counters. */
 private class FrameLog {
     private val times=IntArray(150)
+    // One byte of flags and four big-endian microsecond counts. 3400 encoded characters.
+    private val work=ByteBuffer.allocate(times.size*17)
+    private var batch=0
     private var n=0
-    fun push(delta: Double,f: Frame,r: Ride,rails: Int,offset: Double) {
+    fun push(delta: Double,f: Frame,r: Ride,rails: Int,flags: Int,
+             total: Long,scene: Long,mix: Long,panel: Long) {
+        work.put(flags.toByte()).putInt((total/1000).toInt()).putInt((scene/1000).toInt())
+            .putInt((mix/1000).toInt()).putInt((panel/1000).toInt())
         times[n++]=(delta*1e6).roundToInt()
         if(n==times.size) {
-            val moved=if(offset.isFinite()) (offset*100).roundToInt() else -1
-            Log.i("Sky47","offsetCm=$moved framesUS mark=${f.mark.toInt()} phase=${r.phase} rails=$rails raw=${times.joinToString(",")}")
+            Log.i("Sky47","batch=$batch framesUS mark=${f.mark.toInt()} phase=${r.phase} rails=$rails raw=${times.joinToString(",")}")
+            Log.i("Sky47","batch=$batch workUS=${Base64.encodeToString(work.array(),Base64.NO_WRAP)}")
+            batch++
+            work.clear()
             n=0
         }
     }

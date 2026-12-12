@@ -109,7 +109,7 @@ class Ride(val track: Track) {
             // The resume command is processed at the end of this wall-clock interval.
             // Keep interpolation residual, but never advance by time spent paused.
             resumed -> { resumed=false; return }
-            delta > .3 -> return pause("画面中断")
+            delta > MAX_GAP -> return pause("画面中断")
             delta <= 0.0 -> return
         }
         ramp = min(1.0,ramp+delta/.85)
@@ -157,5 +157,8 @@ class Ride(val track: Track) {
         }
     }
 
-    companion object { const val STEP = 1.0/120 }
+    companion object {
+        const val STEP = 1.0/120
+        const val MAX_GAP = .3
+    }
 }

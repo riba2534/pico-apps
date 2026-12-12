@@ -165,6 +165,9 @@ class Renderer(val track: Track) {
             "inspect=${BuildConfig.INSPECT_PITCH} fullPBR=${BuildConfig.REFERENCE_TRIM} allSectors=${BuildConfig.ALL_SECTORS}")
     }
 
+    // Distinguish occasional visibility/material writes from continuous pose updates.
+    var changedProperties=false
+        private set
     private fun sectors(eye: V,look: V) {
         activeRails=0
         for(i in centres.indices) {
@@ -175,6 +178,7 @@ class Renderer(val track: Track) {
             val visible=BuildConfig.ALL_SECTORS || Way.visible(centres[i],eye,look)
             val detail=d<if(fine[i]) 85.0 else 78.0
             if(drawn[i]!=visible || fine[i]!=detail) {
+                if(BuildConfig.DEBUG) changedProperties=true
                 near[i].enabled=visible && detail
                 far[i].enabled=visible && !detail
                 drawn[i]=visible; fine[i]=detail
@@ -191,6 +195,7 @@ class Renderer(val track: Track) {
         val eye=seat.eye
         val realEye=eye+rotation.inverse()*(head-anchor)
         val direction=rotation.inverse()*(gaze*(-Z))
+        if(BuildConfig.DEBUG) changedProperties=false
         sectors(realEye,direction)
         if(s!=lastS || anchorDirty) {
             lastS=s; anchorDirty=false
@@ -206,6 +211,7 @@ class Renderer(val track: Track) {
             val shade=smooth((f.mark-512)/8)*smooth((597-f.mark)/8)
             val dark=((1-.87*shade+.38*shade*cos(f.mark*PI/8).pow(4))*40).roundToInt()
             if(oldDark!=dark) {
+                if(BuildConfig.DEBUG) changedProperties=true
                 light.intensity=dark*160f
                 val k=.08f+.92f*dark/40
                 trim.setBaseColor(Color4(k,k,.15f+.85f*k,1f))
@@ -224,11 +230,13 @@ class Renderer(val track: Track) {
         }
         val newTarget=if(r.challenge && r.next<track.targets.size && r.gap<95) r.next else -1
         if(target!=newTarget) {
+            if(BuildConfig.DEBUG) changedProperties=true
             target=newTarget; ring.enabled=target>=0
             if(target>=0) track.frame(track.targets[target]).let { ring.place(it.p,it.attitude()) }
         }
         val amount=if(r.vignette) (smooth((r.renderedSpeed-7)/12)*32).roundToInt() else 0
         if(amount!=opacity) {
+            if(BuildConfig.DEBUG) changedProperties=true
             opacity=amount; mask.enabled=amount>0
             if(amount>0) vignette.setOpacity(amount/32f)
         }

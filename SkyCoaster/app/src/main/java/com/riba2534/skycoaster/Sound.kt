@@ -75,15 +75,15 @@ class Sound(context: Context) {
             if(index!=4) pool.setRate(id,rate.toFloat())
         }
     }
-    fun update(ride: Ride,f: Frame,right: V,dt: Double) {
+    fun update(ride: Ride,f: Frame,right: V,dt: Double): Boolean {
         timer-=dt
-        if(timer>0 || loaded<samples.size || paused || closed) return
+        if(timer>0 || loaded<samples.size || paused || closed) return false
         timer=.052
         val speed=ride.renderedSpeed
         val braking=ride.braking
         // Copy the two mutable values. Frame and V are immutable model snapshots.
         worker.removeCallbacksAndMessages(mixToken)
-        worker.postAtTime({
+        return worker.postAtTime({
             if(!paused && !closed) updateStreams(speed,braking,f,right)
         },mixToken,SystemClock.uptimeMillis())
     }
