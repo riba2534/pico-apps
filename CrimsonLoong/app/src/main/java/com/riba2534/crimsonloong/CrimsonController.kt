@@ -537,7 +537,8 @@ object CrimsonApp {
         val ctrlData = controllers?.latestData
         val leftPoseStage = ctrlData?.left?.toStagePoseOrNull()
         val rightPoseStage = ctrlData?.right?.toStagePoseOrNull()
-        val posesTracked = leftPoseStage != null && rightPoseStage != null && liveHmdPose?.isTrackedPose() == true
+        val rightTurnTracked = rightPoseStage != null && liveHmdPose?.isTrackedPose() == true
+        val posesTracked = leftPoseStage != null && rightTurnTracked
         updateControllerTelemetry(nowMs, leftPoseStage, rightPoseStage)
 
         // 2) Process dual-controller inputs when Stage is focused & active
@@ -555,6 +556,7 @@ object CrimsonApp {
                 leftUiBlocked = leftUiBlocked,
                 rightUiBlocked = rightUiBlocked,
                 trackingLost = trial.active && !trial.finished && !posesTracked,
+                rightTurnTracked = rightTurnTracked,
             )
 
             // Dispatch discrete button edges

@@ -74,6 +74,7 @@ class ControllerEdgeLatch {
     @Volatile private var prevLTrigHigh = false
     @Volatile private var prevRTrigHigh = false
     private var needBaseline = false
+    private var gapPending = false
 
     @Synchronized
     fun onSnapshot(snapshot: DualControllerSnapshot) {
@@ -107,6 +108,8 @@ class ControllerEdgeLatch {
         prevRTrigHigh = rTrigNow
 
         latestRef.set(snapshot)
+        // A fresh callback may arrive before the next scene tick observes the timeout.
+        if (gap) gapPending = true
         if (needBaseline || gap) {
             // The first sample after a break establishes levels. A held key is not a fresh press.
             needBaseline = false
@@ -118,8 +121,15 @@ class ControllerEdgeLatch {
 
     /** Pair the edge set with the exact same (or later, released) grip and trigger sample. */
     @Synchronized
-    fun consumeInto(frame: ProcessedControllerFrame): DualControllerSnapshot? {
+    fun consumeInto(frame: ProcessedControllerFrame, suppressActions: Boolean = false): DualControllerSnapshot? {
         frame.buttons = consumeLatchedBits()
+        frame.callbackGap = gapPending
+        gapPending = false
+        if (suppressActions) {
+            // Retain the right stick sample for turning while waiting for the other hand.
+            frame.buttons = 0
+            needBaseline = true
+        }
         return latest()
     }
 
@@ -137,6 +147,7 @@ class ControllerEdgeLatch {
     @Synchronized
     fun reset() {
         needBaseline = true
+        gapPending = false
         latestRef.set(null)
         latchedBits.set(0)
         prevA = false
@@ -156,6 +167,8 @@ internal class PlaybackControls(private val nowMs: () -> Long) {
     val edges = ControllerEdgeLatch()
     val processor = DragonInputProcessor()
     val frame = ProcessedControllerFrame()
+    private var wasTrackingLost = false
+    private var untrackedTurnSample: DualControllerSnapshot? = null
 
     fun resetEffects() {
         // A callback may already have recorded the next press since consumeInto().
@@ -163,19 +176,27 @@ internal class PlaybackControls(private val nowMs: () -> Long) {
         frame.reset()
     }
 
-    fun read(dt: Float, leftUiBlocked: Boolean, rightUiBlocked: Boolean, trackingLost: Boolean) {
-        val snapshot = if (trackingLost) {
-            edges.reset()
-            null
-        } else edges.consumeInto(frame)
+    fun read(dt: Float, leftUiBlocked: Boolean, rightUiBlocked: Boolean, trackingLost: Boolean,
+             rightTurnTracked: Boolean = !trackingLost) {
+        val snapshot = edges.consumeInto(frame, suppressActions = trackingLost)
+        val gap = frame.callbackGap
+        if (gap || trackingLost && !wasTrackingLost) processor.resetTransientState(requireRelease = true)
+        wasTrackingLost = trackingLost
+        // A pose can recover one tick before a new callback. Its old zero is not a release.
+        val turnSampleTracked = rightTurnTracked && snapshot !== untrackedTurnSample
+        untrackedTurnSample = if (turnSampleTracked) null else snapshot
         // Read the clock after the callback snapshot so a concurrent press cannot look future-dated.
-        processor.process(snapshot, frame.buttons, nowMs(), dt, leftUiBlocked, rightUiBlocked, frame)
+        processor.process(snapshot, frame.buttons, nowMs(), dt, leftUiBlocked, rightUiBlocked, frame,
+            rightTurnTracked = turnSampleTracked, turnOnly = trackingLost)
+        // Let this sample establish neutral and retain fresh clicks, but pause scoring for the break.
+        if (gap) frame.timedOut = true
     }
 }
 
 /** Pre-allocated mutable output frame from [DragonInputProcessor] (zero per-frame heap churn). */
 class ProcessedControllerFrame {
     internal var buttons = 0
+    internal var callbackGap = false
     var moveStrafe: Float = 0f
     var moveForward: Float = 0f
     var moveVertical: Float = 0f
@@ -199,6 +220,7 @@ class ProcessedControllerFrame {
 
     fun reset() {
         buttons = 0
+        callbackGap = false
         moveStrafe = 0f
         moveForward = 0f
         moveVertical = 0f
@@ -234,8 +256,8 @@ class DragonInputProcessor(
     var turnMode: TurnMode = TurnMode.SNAP_30,
     var invertStickY: Boolean = false,
 ) {
-    private var snapArmed = true
     private var snapRepeatTimer = 0f
+    private var needsTurnCenter = false
 
     private var roarArmed = true
     private var roarCharging = false
@@ -250,7 +272,7 @@ class DragonInputProcessor(
 
     fun resetTransientState(requireRelease: Boolean = false) {
         roarArmed = !requireRelease
-        snapArmed = true
+        needsTurnCenter = requireRelease
         snapRepeatTimer = 0f
         roarCharging = false
         roarChargeValue = 0f
@@ -269,6 +291,8 @@ class DragonInputProcessor(
         leftUiBlocked: Boolean,
         rightUiBlocked: Boolean,
         out: ProcessedControllerFrame,
+        rightTurnTracked: Boolean = true,
+        turnOnly: Boolean = false,
     ) {
         out.reset()
         val safeDt = if (dt.isFinite()) clamp(dt, 0f, 0.1f) else 0f
@@ -282,6 +306,13 @@ class DragonInputProcessor(
             out.timedOut = true
             return
         }
+        val r = snapshot.right
+        processTurn(r, rightTurnTracked, safeDt, out)
+        if (turnOnly) {
+            out.timedOut = true
+            return
+        }
+
         out.togglePlay = latchedBits and ButtonLatchBits.A != 0
         out.cycleViewpoint = latchedBits and ButtonLatchBits.B != 0
         out.nextChapter = latchedBits and ButtonLatchBits.X != 0
@@ -290,7 +321,6 @@ class DragonInputProcessor(
 
         val ySign = if (invertStickY) -1f else 1f
         val l = snapshot.left
-        val r = snapshot.right
 
         // ---- 1) Left stick: 6DoF horizontal flight with radial deadzone + exponential curve ----
         val lRawX = sanitizeAxis(l.stickX)
@@ -302,44 +332,10 @@ class DragonInputProcessor(
             out.moveForward = (lRawY / lMag) * curved
         }
 
-        // ---- 2) Right stick: turn (X) & altitude (Y) with dominant-axis anti-crosstalk ----
-        var rRawX = sanitizeAxis(r.stickX)
-        var rRawY = sanitizeAxis(r.stickY) * ySign
-        if (abs(rRawX) > AXIS_LOCK_PRIMARY && abs(rRawY) < AXIS_LOCK_SUPPRESS) rRawY = 0f
-        if (abs(rRawY) > AXIS_LOCK_PRIMARY && abs(rRawX) < AXIS_LOCK_SUPPRESS) rRawX = 0f
-
-        val rY = applyAxisCurve(rRawY)
-        out.moveVertical = rY
-
-        when (turnMode) {
-            TurnMode.SNAP_30 -> {
-                val ax = abs(rRawX)
-                if (ax < SNAP_RELEASE) {
-                    snapArmed = true
-                    snapRepeatTimer = 0f
-                } else if (ax >= SNAP_TRIGGER) {
-                    val dir = if (rRawX > 0f) 1 else -1
-                    if (snapArmed) {
-                        snapArmed = false
-                        snapRepeatTimer = SNAP_REPEAT_SEC
-                        out.snapTurnDir = dir
-                        out.snapTurnDeltaRad = dir * SNAP_STEP_RAD
-                    } else {
-                        snapRepeatTimer -= safeDt
-                        if (snapRepeatTimer <= 0f) {
-                            snapRepeatTimer = SNAP_REPEAT_SEC
-                            out.snapTurnDir = dir
-                            out.snapTurnDeltaRad = dir * SNAP_STEP_RAD
-                        }
-                    }
-                }
-            }
-            TurnMode.SMOOTH -> {
-                snapArmed = true
-                snapRepeatTimer = 0f
-                out.smoothTurnInput = applyAxisCurve(rRawX)
-            }
-        }
+        // ---- 2) Right stick altitude, isolated from horizontal turns ----
+        val vertical = sanitizeAxis(r.stickY) * ySign
+        if (abs(sanitizeAxis(r.stickX)) <= AXIS_LOCK_PRIMARY || abs(vertical) >= AXIS_LOCK_SUPPRESS)
+            out.moveVertical = applyAxisCurve(vertical)
 
         // ---- 3) Left grip: smooth wind-flight boost ----
         val lGrip = if (l.gripPressed) maxOf(sanitizeUnit(l.gripValue), 0.85f) else sanitizeUnit(l.gripValue)
@@ -398,6 +394,34 @@ class DragonInputProcessor(
         }
         if (lTrig >= THUNDER_HIGH || lTrigLatched || leftUiBlocked) thunderArmed = false
         if (lTrig < THUNDER_LOW) thunderArmed = true
+    }
+
+    private fun processTurn(r: ControllerHandSnapshot, tracked: Boolean, dt: Float, out: ProcessedControllerFrame) {
+        // Only a real, tracked horizontal sample can release a held turn after an interruption.
+        if (!tracked || !r.stickX.isFinite()) {
+            needsTurnCenter = true
+            return
+        }
+        val x = sanitizeAxis(r.stickX)
+        if (needsTurnCenter) {
+            if (abs(x) >= SNAP_RELEASE || turnMode == TurnMode.SMOOTH && abs(x) > STICK_DEADZONE) return
+            needsTurnCenter = false
+            snapRepeatTimer = 0f
+        }
+        if (turnMode == TurnMode.SMOOTH) {
+            snapRepeatTimer = 0f
+            if (abs(sanitizeAxis(r.stickY)) <= AXIS_LOCK_PRIMARY || abs(x) >= AXIS_LOCK_SUPPRESS)
+                out.smoothTurnInput = applyAxisCurve(x)
+        } else if (abs(x) < SNAP_RELEASE) {
+            snapRepeatTimer = 0f
+        } else if (abs(x) >= SNAP_TRIGGER) {
+            snapRepeatTimer -= dt
+            if (snapRepeatTimer <= 0f) {
+                snapRepeatTimer = SNAP_REPEAT_SEC
+                out.snapTurnDir = if (x > 0f) 1 else -1
+                out.snapTurnDeltaRad = out.snapTurnDir * SNAP_STEP_RAD
+            }
+        }
     }
 
     private fun fireRoar(power: Float, out: ProcessedControllerFrame) {
