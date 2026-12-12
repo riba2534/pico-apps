@@ -13,6 +13,10 @@ V1_SIGNER=783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8
 
 die() { echo "Error: $*" >&2; exit 1; }
 
+require_absent() {
+  [[ ! -e "$1" && ! -L "$1" ]] || die "Output already exists: $1"
+}
+
 require_value() {
   [[ "$2" != -* && "$2" == *[![:space:]]* ]] ||
     die "$1 needs a value, not an option. Prefix paths starting with '-' with ./"
@@ -273,7 +277,7 @@ if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="$ROOT_DIR/dist/$TAG"
 fi
 [[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
-[[ ! -e "$OUT_DIR" && ! -L "$OUT_DIR" ]] || die "Output already exists: $OUT_DIR"
+require_absent "$OUT_DIR"
 for app in "${APPS[@]}"; do
   [[ -x "$ROOT_DIR/$app/gradlew" ]] || die "Missing Gradle project: $app"
 done
@@ -320,6 +324,7 @@ mkdir -p "$(dirname "$OUT_DIR")"
 mkdir "$OUT_DIR"
 
 ASSETS=()
+CHECKSUMS=()
 for app in "${APPS[@]}"; do
   app_dir="$ROOT_DIR/$app"
   apk_dir="$app_dir/app/build/outputs/apk/$VARIANT"
@@ -337,6 +342,7 @@ for app in "${APPS[@]}"; do
   fi
 
   check_apk "$apk_src" "$app"
+  require_absent "$apk_dst"
   if [[ "$VARIANT" == release ]]; then
     grep -Fq '"outputFile": "app-release-unsigned.apk"' "$apk_dir/output-metadata.json" ||
       die "$app: unexpected Gradle release output"
@@ -345,6 +351,9 @@ for app in "${APPS[@]}"; do
   else
     cp "$apk_src" "$apk_dst"
   fi
+  # Pin the checked bytes now, before the next Gradle build can change them.
+  checksum="$(cd "$OUT_DIR" && sha256_file "${apk_dst##*/}")"
+  CHECKSUMS+=("$checksum")
   ASSETS+=("$apk_dst")
   echo "    Staged: $(basename "$apk_dst") ($(du -h "$apk_dst" | awk '{print $1}'))"
 done
@@ -353,7 +362,26 @@ unset signing_password
 echo "==> Generating SHA256SUMS.txt ..."
 (
   cd "$OUT_DIR"
-  sha256_file ./*.apk | sed 's| \./| |' > .SHA256SUMS.tmp
+  # Use the directory only to check membership and retain the old filename order.
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob nocaseglob
+  apks=(*.apk)
+  [[ ${#apks[@]} -eq ${#ASSETS[@]} ]] || die "Unexpected APK count in output directory"
+  ordered=()
+  for name in "${apks[@]}"; do
+    [[ -f "$name" && ! -L "$name" ]] || die "Expected a regular APK: $name"
+    for i in "${!ASSETS[@]}"; do
+      if [[ "$name" == "${ASSETS[i]##*/}" ]]; then
+        ordered+=("${CHECKSUMS[i]}")
+        continue 2
+      fi
+    done
+    die "Unexpected APK in output directory: $name"
+  done
+  require_absent .SHA256SUMS.tmp
+  require_absent SHA256SUMS.txt
+  set -C
+  printf '%s\n' "${ordered[@]}" > .SHA256SUMS.tmp
   sha256_file -c .SHA256SUMS.tmp
   mv .SHA256SUMS.tmp SHA256SUMS.txt
 )

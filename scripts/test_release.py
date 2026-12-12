@@ -55,6 +55,18 @@ case "$tool" in
     dir=app/build/outputs/apk/$variant
     mkdir -p "$dir"
     echo "$app $variant" > "$dir/$file"
+    if [[ "$app" == SkyCoaster && -n "${STAGE:-}" ]]; then
+      first="$STAGE/AbyssalGarden-v2.0.0-release.apk"
+      case "$FAIL" in
+        extra) cp "$dir/$file" "$STAGE/.extra.APK" ;;
+        missing) mv "$first" "$HOME/removed" ;;
+        renamed) mv "$first" "$STAGE/stray.apk" ;;
+        changed) echo replaced > "$first" ;;
+        link) mv "$HOME/link" "$first" ;;
+        collision) echo existing > "$STAGE/SkyCoaster-v2.0.0-release.apk" ;;
+        manifest) echo existing > "$STAGE/SHA256SUMS.txt" ;;
+      esac
+    fi
     echo '{"outputFile": "app-release-unsigned.apk"}' > "$dir/output-metadata.json" ;;
   aapt)
     read -r app variant < "$3"
@@ -193,6 +205,47 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.invoke(*SINGLE, "--publish", "--release", "--out-dir", failure, fail=failure)
                 self.assertFalse((self.cwd / failure / "SHA256SUMS.txt").exists())
+
+    def test_gradle_output_cannot_be_the_staging_directory(self):
+        for args, app in [((*SINGLE, "--release"), "StarDrift"), (COLLECTION, "AbyssalGarden")]:
+            with self.subTest(app=app):
+                out = self.root / app / "app/build/outputs/apk/release"
+                # Each invocation uses an output directory absent before Gradle runs.
+                self.assertFalse(out.exists())
+                self.invoke(*args, "--publish", "--out-dir", out)
+                self.assertEqual((out / "app-release-unsigned.apk").read_text(), f"{app} release\n")
+                self.assertFalse((out / "SHA256SUMS.txt").exists())
+                self.assertFalse((out / ".SHA256SUMS.tmp").exists())
+                self.assertEqual(self.invoke(*args, "--publish", "--out-dir", out), [])
+
+    def test_staged_files_must_match_verified_apks(self):
+        same = self.cwd / "same"
+        same.write_text("AbyssalGarden release\n")
+        (self.cwd.parent / "link").symlink_to(same)
+        for fault in ("extra", "missing", "renamed", "changed", "link", "collision", "manifest"):
+            with self.subTest(fault=fault):
+                out = self.cwd / fault
+                self.env["STAGE"] = str(out)
+                self.invoke(*COLLECTION, "--publish", "--out-dir", out, fail=fault)
+                manifest = out / "SHA256SUMS.txt"
+                if fault == "manifest":
+                    self.assertEqual(manifest.read_text(), "existing\n")
+                else:
+                    self.assertFalse(manifest.exists())
+                if fault == "collision":
+                    self.assertEqual((out / "SkyCoaster-v2.0.0-release.apk").read_text(), "existing\n")
+
+    def test_manifest_contains_only_staged_files_in_filename_order(self):
+        for args, apps in [(COLLECTION, GAMES), ((*SINGLE, "--release"), ("StarDrift",))]:
+            with self.subTest(mode=args[0]):
+                out = self.cwd / ("release " + args[0])
+                self.invoke(*args, "--publish", "--out-dir", out, ok=True, uploads=1)
+                apks = sorted(out / f"{name}-v2.0.0-release.apk" for name in apps)
+                expected = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in apks)
+                manifest = out / "SHA256SUMS.txt"
+                self.assertEqual(manifest.read_text(), expected)
+                self.assertCountEqual(self.args.read_text().splitlines()[3:4+len(apks)],
+                                      [str(p) for p in (*apks, manifest)])
 
     def test_collection_failure_and_retry(self):
         args = (*COLLECTION, "--publish", "--out-dir")
