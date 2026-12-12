@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.util.Log
+import com.riba2534.stardrift.HudProbe
 
 /**
  * Short effects through SoundPool (engine/drift loops support live rate changes), music through
@@ -34,7 +35,8 @@ class Sfx(context: Context) {
             try {
                 context.assets.openFd("audio/$n.wav").use { fd -> ids[n] = pool.load(fd, 1) }
             } catch (e: Exception) {
-                Log.w(TAG, "load $n failed", e)
+                if (HudProbe.ENABLED) Log.w(TAG, "load $n failed", e)
+                else Log.w(TAG, "Sound effect unavailable")
             }
         }
         try {
@@ -55,7 +57,8 @@ class Sfx(context: Context) {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "music init failed", e)
+            if (HudProbe.ENABLED) Log.w(TAG, "music init failed", e)
+            else Log.w(TAG, "music init failed")
         }
     }
 

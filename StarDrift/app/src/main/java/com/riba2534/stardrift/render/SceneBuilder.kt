@@ -4,6 +4,7 @@ import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.OpacityControllerComponent
 import com.pico.spatial.core.ecs.ParticleComponent
 import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
@@ -40,6 +41,7 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.stardrift.HudProbe
 import com.riba2534.stardrift.game.Quat
 import com.riba2534.stardrift.game.Track
 import com.riba2534.stardrift.game.Vec3
@@ -112,7 +114,31 @@ class CachedPose(entity: Entity) {
     }
 }
 
-class KartVisual(val root: Entity, shell: Entity, flame: Entity, wheels: List<Entity>, val driver: Entity) {
+/** A graphics-only branch. The kart transform and spatial engine remain live during a pass. */
+class RivalGraphics(root: Entity) {
+    private val fade = OpacityControllerComponent(1f)
+    val group = Entity().apply { components.set(fade) }
+    private var last = 1f
+
+    init { root.addChild(group) }
+
+    fun update(opacity: Float) {
+        if (opacity == last) return
+        // Disable the whole branch at the near limit, including additive exhaust and underglow.
+        if (opacity == 0f) {
+            group.enabled = false
+        } else {
+            fade.opacity = opacity
+            if (last == 0f) group.enabled = true
+        }
+        last = opacity
+    }
+}
+
+class KartVisual(
+    val root: Entity, shell: Entity, flame: Entity, wheels: List<Entity>, val driver: Entity,
+    val rival: RivalGraphics?,
+) {
     val pose = CachedPose(root)
     val shellPose = CachedPose(shell)
     val flamePose = CachedPose(flame)
@@ -183,22 +209,24 @@ object SceneBuilder {
      * frame yield between steps.
      */
     suspend fun build(track: Track): SceneRefs {
-        val t0 = android.os.SystemClock.elapsedRealtime()
+        val t0 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
         val prep = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { prepare(track) }
-        val t1 = android.os.SystemClock.elapsedRealtime()
-        android.util.Log.i(TAG, "prepare (background) ${t1 - t0} ms, meshes=${prep.meshes.size}, verts=${prep.meshes.values.sumOf { it.second.vertexCount }}, tris=${prep.meshes.values.sumOf { it.second.indices.size / 3 }}")
+        val t1 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
+        if (HudProbe.ENABLED) {
+            android.util.Log.i(TAG, "prepare (background) ${t1 - t0} ms, meshes=${prep.meshes.size}, verts=${prep.meshes.values.sumOf { it.second.vertexCount }}, tris=${prep.meshes.values.sumOf { it.second.indices.size / 3 }}")
+        }
         val resources = HashMap<String, MeshResource>()
         for ((name, pair) in prep.meshes) {
             val s = android.os.SystemClock.elapsedRealtime()
             resources[name] = pair.first.toResource(pair.second, name)
             val e = android.os.SystemClock.elapsedRealtime()
-            if (e - s > 30) android.util.Log.i(TAG, "mesh $name ${e - s} ms (${pair.second.vertexCount} verts)")
+            if (HudProbe.ENABLED && e - s > 30) android.util.Log.i(TAG, "mesh $name ${e - s} ms (${pair.second.vertexCount} verts)")
             if (pair.second.vertexCount >= 1900 || e - s >= 4) kotlinx.coroutines.yield()
         }
-        val t2 = android.os.SystemClock.elapsedRealtime()
-        android.util.Log.i(TAG, "mesh resources ${t2 - t1} ms")
+        val t2 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
+        if (HudProbe.ENABLED) android.util.Log.i(TAG, "mesh resources ${t2 - t1} ms")
         val refs = assemble(prep, resources)
-        android.util.Log.i(TAG, "assemble ${android.os.SystemClock.elapsedRealtime() - t2} ms, total ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+        if (HudProbe.ENABLED) android.util.Log.i(TAG, "assemble ${android.os.SystemClock.elapsedRealtime() - t2} ms, total ${android.os.SystemClock.elapsedRealtime() - t0} ms")
         return refs
     }
 
@@ -352,16 +380,18 @@ object SceneBuilder {
         val revs = model("revs", neonMat).apply { transform().setPosition(Vector3(-0.202f, 0.863f, -0.567f)) }
         val karts = (0 until 4).map { i ->
             val root = Entity().apply { setName("kart$i") }
+            val rival = if (i == 0) null else RivalGraphics(root)
+            val graphics = rival?.group ?: root
             val shell = Entity().apply { setName("shellPivot$i") }
-            root.addChild(shell)
+            graphics.addChild(shell)
             shell.addChild(model("kartBody$i", paintMat))
             shell.addChild(model("kartGlow$i", neonMat))
             val driver = model("driver$i", paintMat, "driver")
             shell.addChild(driver)
             val wheels = Kart.WHEELS.indices.map { j ->
-                model("kart${i}Wheel$j", paintMat, "wheel$j").also { root.addChild(it) }
+                model("kart${i}Wheel$j", paintMat, "wheel$j").also { graphics.addChild(it) }
             }
-            root.addChild(model("kartAura$i", haloMat))
+            graphics.addChild(model("kartAura$i", haloMat))
             val flame = model("kartFlame$i", haloMat, meshName = "flame")
             flame.transform().setPosition(Vector3(0f, 0f, KartModel.FLAME_Z))
             shell.addChild(flame)
@@ -375,7 +405,7 @@ object SceneBuilder {
                 })
             }
             world.addChild(root)
-            KartVisual(root, shell, flame, wheels, driver)
+            KartVisual(root, shell, flame, wheels, driver, rival)
         }
 
         // particles on the player kart

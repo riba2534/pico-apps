@@ -17,8 +17,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +31,8 @@ import com.pico.spatial.core.container.SpatialContainerStateEvent
 import com.pico.spatial.core.container.SpatialContainerStateObserver
 import com.pico.spatial.core.container.SpatialContainerStateOwner
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
+import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
+import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
 import com.riba2534.stardrift.game.Mode
@@ -54,10 +54,12 @@ import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.riba2534.stardrift.Game
 import com.riba2534.stardrift.HudState
 import com.riba2534.stardrift.HudProbe
+import com.riba2534.stardrift.measuredSurface
 import com.riba2534.stardrift.RaceSystem
 import com.riba2534.stardrift.audio.Sfx
 import com.riba2534.stardrift.game.Phase
 import com.riba2534.stardrift.render.SceneBuilder
+import com.riba2534.stardrift.render.DialMesh
 
 @Composable
 fun HomeStage() {
@@ -132,6 +134,8 @@ fun HomeStage() {
         attachments = {
             // AttachmentPanel sizes are physical texture pixels. Match the layout coordinate system.
             AttachmentPanel("hud", IntSize(1080, 310)) {
+                val width = with(LocalPhysicalLengthConverter.current) { dpToLength(1080.toDp(), LengthUnit.Meters) }
+                SideEffect { Game.dialWidth(width) }
                 CompositionLocalProvider(LocalDensity provides Density(1f)) { HudPanel(Game.hud) }
             }
             AttachmentPanel("menu", IntSize(1080, 720)) {
@@ -142,6 +146,13 @@ fun HomeStage() {
             val refs = SceneBuilder.build(Game.race.track)
             content.addEntity(refs.skyRoot)
             content.addEntity(refs.worldRoot)
+            if (HudProbe.atlas) {
+                try {
+                    Game.dial = DialMesh().also { content.addEntity(it.entity) }
+                } catch (_: Exception) {
+                    android.util.Log.w("StarDriftScene", "Instruments unavailable, using panel")
+                }
+            }
             attachments.entity("hud")?.let { content.addEntity(it); Game.hudPanel = it }
             attachments.entity("menu")?.let { content.addEntity(it); Game.menuPanel = it }
             Game.attach(context.applicationContext, refs)
@@ -157,8 +168,7 @@ private val bars = listOf(ice, gold, Color(0xFFFF81EA))
 
 @Composable
 private fun HudPanel(h: HudState) {
-    if (LocalContext.current.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
-        CheckPanelMetrics()
+    if (HudProbe.ENABLED) HudProbe.CheckPanelMetrics()
     if (h.garage != null) {
         Row(Modifier.fillMaxWidth().height(130.dp).background(panel, RoundedCornerShape(30.dp)).padding(22.dp),
             horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -169,8 +179,10 @@ private fun HudPanel(h: HudState) {
         }
         return
     }
+    if (h.meshActive) return
+    val surface = if (HudProbe.ENABLED) Modifier.measuredSurface() else Modifier
     Column(
-        Modifier.fillMaxSize().background(panel, RoundedCornerShape(30.dp)).padding(horizontal = 40.dp, vertical = 22.dp),
+        surface.fillMaxSize().background(panel, RoundedCornerShape(30.dp)).padding(horizontal = 40.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         // The Debug comparison inlines these same four rows into the original restart scope.
@@ -180,7 +192,7 @@ private fun HudPanel(h: HudState) {
             ControlContent(h, h)
             MessageContent(h)
         } else {
-            val labels = HudProbe.text(h)
+            val labels = if (HudProbe.ENABLED) HudProbe.text(h) else h
             TimingRow(h, labels)
             GaugeRow(h, labels)
             ControlRow(h, labels)
@@ -262,32 +274,6 @@ private inline fun ControlContent(h: HudState, labels: HudState) {
 private inline fun MessageContent(h: HudState) {
     val text = if (h.phase != Phase.COUNTDOWN && h.banner.isNotEmpty()) h.banner else h.tip
     Text(text.ifEmpty { "左摇杆按下暂停  ·  B 切视角" }, style = PicoTheme.typography.titleLarge.copy(fontSize = 34.sp, lineHeight = 44.sp), color = gold)
-}
-
-/** Verify the widest combinations on the headset using its actual fonts and attachment density. */
-@Composable
-private fun CheckPanelMetrics() {
-    val measure = rememberTextMeasurer()
-    val text = PicoTheme.typography.bodyLarge.copy(fontSize = 29.sp, lineHeight = 37.sp)
-    val stat = PicoTheme.typography.titleLarge.copy(fontSize = 36.sp, lineHeight = 42.sp)
-    val speed = PicoTheme.typography.headlineLarge.copy(fontSize = 48.sp, lineHeight = 52.sp)
-    val tip = PicoTheme.typography.titleLarge.copy(fontSize = 34.sp, lineHeight = 44.sp)
-    val button = PicoTheme.typography.titleLarge.copy(fontSize = 28.sp, lineHeight = 34.sp)
-    LaunchedEffect(measure) {
-        fun width(value: String, style: androidx.compose.ui.text.TextStyle = text) =
-            measure.measure(value, style, softWrap = false).size.width
-        val top = width("255 km/h", speed) + 2 * width("888:88.88", stat) +
-            maxOf(2 * maxOf(width("3/3", stat), width("名次")), width("首弯练习", stat))
-        val gauges = width("氮气集气模拟驾驶座舱") + 80 + 94 + 252 + 9 * 14
-        val input = width("转向油门握把3 档") + 216 + 118 + 62 + 7 * 18
-        val message = maxOf(width("前方右弯  ·  保持油门，等转向提示", tip),
-            width("第 3 段 88888.88 秒  +88888.88", tip))
-        val menu = maxOf(width("右扳机加速  ·  左扳机制动或倒车  ·  横推任意摇杆转向"),
-            width("末圈分段（秒）  88888.88  /  88888.88  /  88888.88"))
-        val buttons = listOf("三圈正赛（A）", "首弯练习（X）", "模拟驾驶回放", "静态车库").map { width(it, button) }
-        android.util.Log.i("StarDriftScene", "HUD widths=[$top,$gauges,$input,$message]/1000 " +
-            "menu=$menu/992 buttonText=$buttons buttonWidths=[252,252,240,186]")
-    }
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.riba2534.stardrift.game
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -221,8 +222,9 @@ class Race(val track: Track = Track(), val totalLaps: Int = 3) {
             sectors[sector] = at - sectorStart
             sectorStart = at
             val delta = record?.let { sectors[sector] - it.sectors[sector] }
-            sectorNotice = "第 ${sector + 1} 段 %.2f 秒".format(sectors[sector]) +
-                if (delta != null && mode == Mode.RACE) "  %+.2f".format(delta) else ""
+            // The instrument atlas contains ASCII digits, signs, spaces and a decimal point.
+            sectorNotice = "第 ${sector + 1} 段 %.2f 秒".format(Locale.ROOT, sectors[sector]) +
+                if (delta != null && mode == Mode.RACE) "  %+.2f".format(Locale.ROOT, delta) else ""
             sectorUntil = raceTime + 2f
             if (++sector == 3) {
                 val lap = at - lapStart
@@ -287,6 +289,8 @@ class Race(val track: Track = Track(), val totalLaps: Int = 3) {
     }
 
     fun playerLapDisplay() = (playerLaps + 1).coerceIn(1, totalLaps)
+
+    fun lastSectorTimes() = lastSectors.joinToString("  /  ") { "%.2f".format(Locale.ROOT, it) }
 
     companion object {
         const val HZ = 90

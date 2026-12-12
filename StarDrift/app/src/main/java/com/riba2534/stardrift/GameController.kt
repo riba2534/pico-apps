@@ -26,12 +26,14 @@ import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.riba2534.stardrift.audio.Sfx
 import com.riba2534.stardrift.game.ChaseCamera
 import com.riba2534.stardrift.game.DriveInput
+import com.riba2534.stardrift.game.Dashboard
 import com.riba2534.stardrift.game.GameEvent
 import com.riba2534.stardrift.game.Garage
 import com.riba2534.stardrift.game.Kart
 import com.riba2534.stardrift.game.Phase
 import com.riba2534.stardrift.game.Quat
 import com.riba2534.stardrift.game.Race
+import com.riba2534.stardrift.game.RivalVisibility
 import com.riba2534.stardrift.game.Vec3
 import com.riba2534.stardrift.game.ViewMode
 import com.riba2534.stardrift.game.Track
@@ -42,6 +44,7 @@ import com.riba2534.stardrift.game.Mode
 import com.riba2534.stardrift.game.LapRecord
 import com.riba2534.stardrift.audio.SpatialEngines
 import com.riba2534.stardrift.render.SceneBuilder
+import com.riba2534.stardrift.render.DialMesh
 import com.riba2534.stardrift.render.SceneRefs
 import com.riba2534.stardrift.render.sdk
 import com.riba2534.stardrift.render.transform
@@ -53,6 +56,7 @@ import kotlin.math.sqrt
 
 /** Compose-observable HUD snapshot, refreshed ~12 times per second from the game loop. */
 class HudState {
+    var meshActive by mutableStateOf(false)
     var garage by mutableStateOf<Garage?>(null)
     var phase by mutableStateOf(Phase.TITLE)
     var countdown by mutableIntStateOf(0)
@@ -102,8 +106,6 @@ object Game {
     private var automaticCamera = true
     private var previousNanos = 0L
     private var frameIndex = 0
-    private val intervals = LongArray(128)
-    private var samples = 0
 
     var scene: SceneRefs? = null
     var sfx: Sfx? = null
@@ -114,6 +116,19 @@ object Game {
     var menuPanel: com.pico.spatial.core.ecs.Entity? = null
     private var hudShown: Boolean? = null
     private var menuShown: Boolean? = null
+    internal var dial: DialMesh? = null
+    private var dialMeters = 0f
+    private var dialShown = false
+    private var bannerChanged = false
+    private val inspecting get() = HudProbe.ENABLED && HudProbe.inspect && race.mode == Mode.DEMO &&
+        (race.phase == Phase.RACING || race.phase == Phase.COUNTDOWN)
+
+    internal fun dialWidth(width: Float) {
+        if (!width.isFinite() || width <= 0f || width == dialMeters) return
+        dialMeters = width
+        panelsDirty = true
+        hudTimer = 0f
+    }
     @Volatile private var resumed = false
     @Volatile private var focused = true
     private val active get() = resumed && focused
@@ -132,7 +147,6 @@ object Game {
     private var lastExhaustNitro: Boolean? = null
     private var padPulse = 0f
     private var padPulseTimer = 0f
-    private var logTimer = 0f
     private var inputSteer = 0f
     private var inputThrottle = 0f
     private var inputDrift = false
@@ -164,9 +178,9 @@ object Game {
         hud.garage = null
         panelsDirty = true
         hud.banner = ""
+        bannerChanged = false
         left.reset()
         right.reset()
-        logTimer = 0f
         inputSteer = 0f
         inputThrottle = 0f
         inputDrift = false
@@ -180,7 +194,7 @@ object Game {
         audioTimer = 0f
         hudTimer = 0f
         previousNanos = 0L
-        samples = 0
+        if (HudProbe.ENABLED) HudProbe.resetTelemetry()
         frameIndex = 0
         automaticCamera = true
         main.removeCallbacksAndMessages(null)
@@ -212,6 +226,10 @@ object Game {
 
     fun detach() {
         scene = null
+        dial = null
+        dialMeters = 0f
+        dialShown = false
+        hud.meshActive = false
         haptic = null
         controllers = null
         hmd = null
@@ -317,31 +335,16 @@ object Game {
             audioTimer = 1f / 30f
         }
         updateHud(dt, di)
-        if (elapsed > 0 && previousNanos != 0L) telemetry(elapsed, dt)
-    }
-
-    /** Raw monotonic ECS update intervals, never clamped or presented as display submissions. */
-    private fun telemetry(elapsed: Long, dt: Float) {
-        if (HudProbe.ENABLED) HudProbe.record(samples)
-        intervals[samples++] = elapsed
-        frameIndex++
-        logTimer -= dt
-        if (logTimer > 0f && samples < intervals.size) return
-        logTimer = 1f
-        val k = race.player
-        val row = StringBuilder(1450)
-        row.append("n=").append(frameIndex).append(" phase=").append(race.phase).append(" mode=").append(race.mode)
-            .append(" paused=").append(race.paused).append(" view=").append(camera.mode)
-            .append(" time=").append(race.raceTime).append(" s=").append(k.s).append(" d=").append(k.d)
-            .append(" v=").append(k.v).append(" lap=").append(race.playerLapDisplay())
-            .append(" steer=").append(race.driving.steer).append(" drift=").append(k.drifting)
-            .append(" charge=").append(k.chargeLevel).append(" firstTurbo=").append(race.firstTurbo)
-            .append(" walls=").append(k.wallContacts).append(" order=").append(race.finishOrder)
-        if (HudProbe.ENABLED) HudProbe.appendTo(row, samples)
-        row.append(" ns=")
-        for (i in 0 until samples) row.append(intervals[i]).append(',')
-        android.util.Log.i("StarDriftInput", row.toString())
-        samples = 0
+        placePanels()
+        if (elapsed > 0 && previousNanos != 0L) {
+            // Distant karts rotate through three update groups in both builds.
+            frameIndex++
+            if (HudProbe.ENABLED) {
+                HudProbe.sample(frameIndex, elapsed, dt, race, camera.mode)?.let {
+                    android.util.Log.i("StarDriftInput", it)
+                }
+            }
+        }
     }
 
     private fun tryAnchor() {
@@ -444,7 +447,7 @@ object Game {
         camera.update(race.player, playerSample, dt)
         val origin = playerSample.pos + playerSample.right * race.player.d
         val garage = hud.garage
-        val pose = if (garage != null) {
+        val basePose = if (garage != null) {
             garage.pose(playerSample, origin, anchor, anchorLook)
         } else if (race.phase == Phase.TITLE) {
             titleSpin += dt * 0.12f
@@ -459,6 +462,8 @@ object Game {
         } else {
             camera.rootPose(race, anchor, anchorYaw)
         }
+        val pose = if (HudProbe.ENABLED && inspecting)
+            HudProbe.inspection(basePose, anchor, anchorYaw, anchorLook) else basePose
         sc.worldPose.update(pose.position, pose.rotation)
         sc.worldPose.scale(Vec3(pose.scale, pose.scale, pose.scale))
         sc.skyPose.update(anchor, pose.rotation)
@@ -473,7 +478,10 @@ object Game {
                 vis.visible = visible
                 vis.root.enabled = visible
             }
-            if (visible) placeKart(sc, i, k, sample, pos)
+            if (visible) {
+                vis.rival?.update(RivalVisibility.opacity(camera, pos))
+                placeKart(sc, i, k, sample, pos)
+            }
         }
         val ghost = race.ghost()
         val show = ghost != null && abs(race.track.delta(race.player.s, ghost.s)) > 2.4f
@@ -492,21 +500,32 @@ object Game {
             sc.ghostPose.update(Vec3.lerp(a.pos, b.pos, alpha) + right * ghost.d,
                 Quat.lookRotation(forward * cos(ghost.yaw) - right * sin(ghost.yaw), Vec3.lerp(a.up, b.up, alpha)))
         }
-        placePanels()
     }
 
     private fun placePanels() {
         val menu = hud.garage == null && (race.paused || race.phase == Phase.TITLE || race.phase == Phase.FINISHED)
-        if (!panelsDirty && menuShown == menu && hudShown == !menu) return
+        val showDial = !menu && hud.garage == null && hud.meshActive
+        val panel = !menu && !showDial
+        if (!panelsDirty && menuShown == menu && hudShown == panel && dialShown == showDial) return
         val rot = Quat.axisAngle(Vec3.UP, anchorYaw)
         val forward = rot.rotate(Vec3(0f, 0f, -1f))
+        val raceRot = if (HudProbe.ENABLED && inspecting) HudProbe.panelRotation(anchorLook) else rot
+        dial?.entity?.let {
+            if (dialShown != showDial) { it.enabled = showDial; dialShown = showDial }
+            if (showDial) it.transform().apply {
+                val size = dialMeters * 1.86f
+                setScaleVector(Vector3(size, size, size))
+                setPosition((anchor + raceRot.rotate(Vec3(0f, 0.58f, -1.62f))).sdk())
+                setQuaternion((raceRot * Quat.axisAngle(Vec3(1f, 0f, 0f), 0.30f)).sdk())
+            }
+        }
         hudPanel?.let {
-            if (hudShown != !menu) { it.enabled = !menu; hudShown = !menu }
+            if (hudShown != panel) { it.enabled = panel; hudShown = panel }
             if (panelsDirty) it.transform().apply {
                 val preview = hud.garage != null
                 // Keep panels outside the near fade zone, with the action row above the bonnet.
                 val size = if (preview) 1.52f else 1.86f
-                val hudRot = if (preview) anchorLook else rot
+                val hudRot = if (preview) anchorLook else raceRot
                 val offset = if (preview) Vec3(0f, 0.44f, -1.62f) else Vec3(0f, 0.58f, -1.62f)
                 setScaleVector(Vector3(size, size, size))
                 setPosition((anchor + hudRot.rotate(offset)).sdk())
@@ -679,17 +698,52 @@ object Game {
 
     private fun flash(text: String) {
         hud.banner = text
+        bannerChanged = true
         bannerTimer = 1.6f
     }
 
     private fun updateHud(dt: Float, input: DriveInput) {
         bannerTimer -= dt
-        if (bannerTimer <= 0f && hud.banner.isNotEmpty()) hud.banner = ""
+        if (bannerTimer <= 0f && hud.banner.isNotEmpty()) {
+            hud.banner = ""
+            bannerChanged = true
+        }
         hudTimer -= dt
-        if (hudTimer > 0f && hud.paused == race.paused && hud.phase == race.phase) return
-        hudTimer = 1f / 12f
-        if (HudProbe.ENABLED) HudProbe.hit(1)
-        // Each row observes only its own fields. Publish every row in the same Compose snapshot.
+        val transition = hud.paused != race.paused || hud.phase != race.phase
+        val refresh = hudTimer <= 0f || transition
+        if (!refresh && !(bannerChanged && hud.meshActive)) return
+        bannerChanged = false
+        if (refresh) {
+            hudTimer = 1f / 12f
+            if (HudProbe.ENABLED) HudProbe.hit(1)
+        }
+        val racing = !race.paused && (race.phase == Phase.COUNTDOWN || race.phase == Phase.RACING)
+        val mesh = dial
+        if (racing && mesh != null && dialMeters > 0f) {
+            try {
+                val live = DriveInput(inputThrottle, steer = inputSteer, drift = inputDrift)
+                val written = mesh.update(Dashboard.read(race, input, live, wheelMode, camera.mode, hud.banner))
+                if (HudProbe.ENABLED && written) HudProbe.wrote(1)
+                // Only transitions are observable by the menu. All moving data stays out of Compose.
+                if (transition || !hud.meshActive) Snapshot.withMutableSnapshot {
+                    hud.meshActive = true
+                    hud.phase = race.phase
+                    hud.mode = race.mode
+                    hud.paused = false
+                }
+                return
+            } catch (_: Exception) {
+                mesh.entity.enabled = false
+                dialShown = false
+                dial = null
+                panelsDirty = true
+                android.util.Log.w("StarDriftScene", "Instrument update failed, using panel")
+            }
+        }
+        if (racing) {
+            if (HudProbe.ENABLED) HudProbe.wrote(if (HudProbe.atlas) 4 else 8)
+            hud.meshActive = false
+        }
         Snapshot.withMutableSnapshot { publishHud(input) }
     }
 
@@ -721,7 +775,7 @@ object Game {
         hud.driftHeld = if (demo) race.driving.drift else inputDrift
         hud.tip = race.sectorNotice.ifEmpty { race.hint(input) }
         if (race.phase == Phase.FINISHED) {
-            hud.sectors = race.lastSectors.joinToString("  /  ") { "%.2f".format(it) }
+            hud.sectors = race.lastSectorTimes()
             hud.finishTime = pk.finishTime
             val names = listOf("你", "蔚蓝", "翠影", "紫电")
             hud.standings = race.karts.sortedBy { it.place }.map { k ->
@@ -731,12 +785,7 @@ object Game {
         }
     }
 
-    fun formatTime(t: Float): String {
-        val ticks = kotlin.math.round(t * 100f).toLong()
-        val minutes = ticks / 6000
-        if (minutes > 999) return "%dh%02dm".format(minutes / 60, minutes % 60)
-        return "%d:%02d.%02d".format(minutes, ticks / 100 % 60, ticks % 100)
-    }
+    fun formatTime(t: Float): String = Dashboard.clock(t)
 }
 
 /** Runs the game loop once per rendered frame. */

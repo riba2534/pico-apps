@@ -44,7 +44,7 @@ class SpatialEngines private constructor(private val engine: AudioResource) {
         }
         if (!playing[i]) {
             playing[i] = voice.play()
-            Log.i(TAG, "engine=$i playing=${playing[i]}")
+            if (HudProbe.ENABLED) Log.i(TAG, "engine=$i playing=${playing[i]}")
         }
     }
 
@@ -83,6 +83,9 @@ class SpatialEngines private constructor(private val engine: AudioResource) {
                 throw e
             }
             engines
-        }.onFailure { Log.w(TAG, "Positional engines unavailable", it) }.getOrNull()
+        }.onFailure {
+            if (HudProbe.ENABLED) Log.w(TAG, "Positional engines unavailable", it)
+            else Log.w(TAG, "Positional engines unavailable")
+        }.getOrNull()
     }
 }
