@@ -5,10 +5,12 @@ set -euo pipefail
 set +x
 umask 077
 shopt -u nocasematch
+unset CDPATH
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_APPS=("AbyssalGarden" "CrimsonLoong" "OilPaint3D" "IPhoneDuo" "StarDrift" "HelloPico")
 GAMES=("AbyssalGarden" "CrimsonLoong" "OilPaint3D" "StarDrift" "SkyCoaster")
+DAILY=("TidePong" "LanternLanes" "PulseFoundry" "ClockworkIsles")
 # Public signer fingerprint from the six v1.0.0 APKs (Android Debug, sideload only).
 V1_SIGNER=783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8
 
@@ -40,12 +42,16 @@ app_slug() {
 usage() {
   cat <<'EOF'
 Usage:
+  scripts/release.sh --daily v2.2.0 --release [options]  (four signed Release APKs, stable)
   scripts/release.sh --games v2.0.0 [options]    (five signed Release APKs)
   scripts/release.sh --all v1.0.0 [options]      (legacy six Debug APKs, same version, local only)
   scripts/release.sh --app <AppName> <vX.Y.Z> [--release] [options]
   scripts/release.sh --app NeonHarbor v2.1.0 --release [options]  (stable, non-latest only)
 
-Apps:
+Daily only:
+  TidePong | LanternLanes | PulseFoundry | ClockworkIsles
+
+Individual apps:
   AbyssalGarden | CrimsonLoong | OilPaint3D | StarDrift | SkyCoaster | IPhoneDuo | HelloPico | NeonHarbor
 
 Release signing:
@@ -55,7 +61,7 @@ Release signing:
 Options:
   --notes-file <path>   Markdown file for GitHub Release notes
   --out-dir <path>      New directory for packaged APKs (default: dist/<tag>)
-  --release             Build Release for an individual app (required for --app --publish)
+  --release             Required for --daily and for --app --publish
   --skip-build          Reuse local app-debug.apk (local Debug only)
   --skip-tests          Skip unit tests (local Debug only)
   --latest              Mark release as Latest (default for collections)
@@ -125,6 +131,9 @@ check_apk() {
        grep -E 'android:(debuggable|testOnly)\(' <<<"$manifest" | grep -Evq '=\(type 0x12\)0x0$'; then
       die "$app: debuggable or test-only APK"
     fi
+    if [[ "$MODE" == daily && "$manifest" =~ (LanternCheckReceiver|ReviewReceiver|PreviewReceiver) ]]; then
+      die "$app: debug receiver in Release"
+    fi
     if [[ "$app" == NeonHarbor && ( "$manifest" == *"$package.Replay"* || "$manifest" == *"$package.DEBUG_REPLAY"* ) ]]; then
       die "$app: debug replay in Release"
     fi
@@ -165,29 +174,43 @@ physical_path() (
   printf '%s\n' "${PWD%/}$tail"
 )
 
-check_harbor_output() (
-  local out build
+check_output() (
+  local out build app
   out="$(physical_path "$OUT_DIR")"
-  build="$(physical_path "$ROOT_DIR/NeonHarbor/app/build")"
   shopt -s nocasematch
-  [[ "$out/" != "$build/"* && "$build/" != "$out/"* ]] ||
-    die "NeonHarbor output overlaps the Gradle build"
+  for app in "${APPS[@]}"; do
+    build="$(physical_path "$ROOT_DIR/$app/app/build")"
+    [[ "$out/" != "$build/"* && "$build/" != "$out/"* ]] ||
+      die "$app output overlaps the Gradle build"
+  done
 )
 
-# Match the exact two entries and the in-memory digest, including after the last remote check.
-check_harbor_pair() (
+# Match exact names (including case), the manifest in filename order and every pinned APK.
+check_staging() (
+  local name i
   [[ ! -L "$OUT_DIR" ]] || die "Unexpected staging symlink"
   cd "$OUT_DIR"
   unset GLOBIGNORE
   shopt -s dotglob nullglob
-  local files=(*) apk="${ASSETS[0]##*/}" name
-  [[ ${#files[@]} -eq 2 && -f "$apk" && ! -L "$apk" && -f "$1" && ! -L "$1" ]] ||
-    die "Unexpected NeonHarbor staging contents"
+  local files=(*) expected=()
+  [[ ${#files[@]} -eq $((${#APPS[@]} + 1)) && -f "$1" && ! -L "$1" ]] ||
+    die "Unexpected $STRICT_STAGE staging contents"
   for name in "${files[@]}"; do
-    [[ "$name" == "$apk" || "$name" == "$1" ]] || die "Unexpected filename: $name"
+    [[ -f "$name" && ! -L "$name" ]] || die "Unexpected $STRICT_STAGE staging contents"
+    [[ "$name" != "$1" ]] || continue
+    for i in "${!CHECKSUMS[@]}"; do
+      if [[ "$name" == "${ASSETS[i]##*/}" ]]; then
+        expected+=("${CHECKSUMS[i]}")
+        continue 2
+      fi
+    done
+    die "Unexpected filename: $name"
   done
-  printf '%s\n' "${CHECKSUMS[0]}" | cmp -s - "$1" || die "NeonHarbor checksum list changed"
-  [[ "$(sha256_file "$apk")" == "${CHECKSUMS[0]}" ]] || die "NeonHarbor APK changed"
+  [[ ${#expected[@]} -eq ${#APPS[@]} ]] || die "Unexpected manifest name"
+  printf '%s\n' "${expected[@]}" | cmp -s - "$1" || die "$STRICT_STAGE checksum list changed"
+  for i in "${!CHECKSUMS[@]}"; do
+    [[ "$(sha256_file "${ASSETS[i]##*/}")" == "${CHECKSUMS[i]}" ]] || die "$STRICT_STAGE APK changed"
+  done
 )
 
 check_publish_target() {
@@ -212,10 +235,15 @@ PUBLISH=0
 VARIANT=debug
 MARK_LATEST=""
 PRERELEASE=0
+STRICT_STAGE=""
+seen=" "
+repeated=""
 
 while [[ $# -gt 0 ]]; do
+  if [[ "$seen" == *" $1 "* ]]; then repeated="$1"; fi
+  seen+="$1 "
   case "$1" in
-    --all|--games)
+    --all|--games|--daily)
       [[ -z "$MODE" ]] || die "Select one mode"
       require_value "$1" "${2-}"
       MODE="${1#--}"
@@ -294,7 +322,13 @@ VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[
 
 APPS=()
 if [[ "$MODE" != "app" ]]; then
-  if [[ "$MODE" == games ]]; then
+  if [[ "$MODE" == daily ]]; then
+    [[ "$VERSION" == v2.2.0 && "$VARIANT" == release ]] || die "Use --daily v2.2.0 --release"
+    [[ -z "$repeated" ]] || die "Repeated option: $repeated"
+    (( !PRERELEASE )) || die "Daily is a stable release"
+    APPS=("${DAILY[@]}")
+    STRICT_STAGE=daily
+  elif [[ "$MODE" == games ]]; then
     [[ "$VERSION" == v2.0.0 ]] || die "Use --games v2.0.0"
     APPS=("${GAMES[@]}")
     VARIANT=release
@@ -307,12 +341,14 @@ if [[ "$MODE" != "app" ]]; then
   TITLE="pico-apps $VERSION"
   [[ -z "$MARK_LATEST" ]] && MARK_LATEST="true"
 else
+  (( VERSION_CODE != 20200 )) || die "Use --daily v2.2.0 --release"
   SLUG="$(app_slug "$TARGET_APP")"
   if [[ "$TARGET_APP" == NeonHarbor || "$VERSION_CODE" == 20100 ]]; then
     [[ "$TARGET_APP" == NeonHarbor && "$VERSION" == v2.1.0 && "$VARIANT" == release ]] ||
       die "Use --app NeonHarbor v2.1.0 --release"
     [[ -z "$MARK_LATEST" && "$PRERELEASE" == 0 ]] || die "NeonHarbor is stable and non-latest"
     APPS=(NeonHarbor)
+    STRICT_STAGE=NeonHarbor
   else
     APPS=("$TARGET_APP")
   fi
@@ -336,8 +372,22 @@ if [[ -z "$OUT_DIR" ]]; then
 fi
 [[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
 require_absent "$OUT_DIR"
-if [[ "$TARGET_APP" == NeonHarbor ]]; then check_harbor_output; fi
+if [[ "$MODE" == daily ]]; then
+  [[ "$OUT_DIR" != *$'\n'* ]] || die "Use a single-line output path"
+  OUT_DIR="$(physical_path "$OUT_DIR")"
+  # gh interprets '#' as an asset label and expands glob metacharacters.
+  [[ "$OUT_DIR" != *['#*?[]']* && "$OUT_DIR" != *$'\n'* && "$OUT_DIR" != *$'\r'* ]] ||
+    die "Use a literal output path"
+  require_absent "$OUT_DIR"
+fi
+if [[ -n "$STRICT_STAGE" ]]; then check_output; fi
 for app in "${APPS[@]}"; do
+  if [[ "$MODE" == daily ]]; then
+    [[ ! -L "$ROOT_DIR/$app" && ! -L "$ROOT_DIR/$app/gradlew" ]] || die "Unexpected project alias: $app"
+    output="$ROOT_DIR/$app/app/build/outputs/apk/release"
+    [[ "$(physical_path "$output")" == "$(cd -P "$ROOT_DIR" && pwd)/$app/app/build/outputs/apk/release" ]] ||
+      die "Unexpected Gradle output alias: $app"
+  fi
   [[ -x "$ROOT_DIR/$app/gradlew" ]] || die "Missing Gradle project: $app"
 done
 
@@ -392,15 +442,18 @@ for app in "${APPS[@]}"; do
 
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     echo "==> Building $app ($VARIANT) ..."
-    (cd "$app_dir" && ./gradlew "${tasks[@]}" --no-daemon --max-workers=2 </dev/null)
+    (cd "$app_dir" && ./gradlew "${tasks[@]}" --no-daemon --max-workers=1 </dev/null)
   fi
 
+  if [[ "$MODE" == daily && -L "$apk_dir/output-metadata.json" ]]; then
+    die "Unexpected Gradle metadata alias: $app"
+  fi
   if [[ ! -f "$apk_src" ]]; then
     echo "Error: built APK not found: $apk_src" >&2
     exit 1
   fi
 
-  if [[ "$app" == NeonHarbor ]]; then
+  if [[ -n "$STRICT_STAGE" ]]; then
     [[ ! -L "$apk_src" ]] || die "Unexpected APK symlink"
     source_digest="$(sha256_file < "$apk_src")"
   fi
@@ -409,11 +462,15 @@ for app in "${APPS[@]}"; do
   if [[ "$VARIANT" == release ]]; then
     grep -Fq '"outputFile": "app-release-unsigned.apk"' "$apk_dir/output-metadata.json" ||
       die "$app: unexpected Gradle release output"
-    if [[ "$app" == NeonHarbor ]]; then
+    if [[ -n "$STRICT_STAGE" ]]; then
       [[ ! -L "$apk_src" && "$(sha256_file < "$apk_src")" == "$source_digest" ]] ||
-        die "NeonHarbor build changed during verification"
+        die "$app build changed during verification"
     fi
     sign_apk "$apk_src" "$apk_dst"
+    if [[ "$MODE" == daily ]]; then
+      [[ ! -L "$apk_src" && "$(sha256_file < "$apk_src")" == "$source_digest" ]] ||
+        die "$app build changed during signing"
+    fi
   else
     cp "$apk_src" "$apk_dst"
   fi
@@ -454,27 +511,25 @@ echo "==> Generating SHA256SUMS.txt ..."
   set -C
   printf '%s\n' "${ordered[@]}" > .SHA256SUMS.tmp
   sha256_file -c .SHA256SUMS.tmp
-  if [[ "$TARGET_APP" == NeonHarbor ]]; then
+  if [[ -n "$STRICT_STAGE" ]]; then
     # Leave the manifest temporary until both the target and staged files are reconfirmed.
     if (( PUBLISH )); then check_publish_target; fi
-    check_harbor_pair .SHA256SUMS.tmp
+    check_staging .SHA256SUMS.tmp
   fi
   mv .SHA256SUMS.tmp SHA256SUMS.txt
 )
 ASSETS+=("$OUT_DIR/SHA256SUMS.txt")
-if [[ "$TARGET_APP" == NeonHarbor ]]; then
-  check_harbor_pair SHA256SUMS.txt
-  printf '%s\n' "${CHECKSUMS[0]}"
-else
-  cat "$OUT_DIR/SHA256SUMS.txt"
+if [[ -n "$STRICT_STAGE" ]]; then
+  check_staging SHA256SUMS.txt
 fi
+cat "$OUT_DIR/SHA256SUMS.txt"
 
 if [[ "$PUBLISH" -eq 0 ]]; then
   echo "==> Dry run complete. Artifacts staged in: $OUT_DIR"
   exit 0
 fi
 
-if [[ "$TARGET_APP" != NeonHarbor ]]; then check_publish_target; fi
+if [[ -z "$STRICT_STAGE" ]]; then check_publish_target; fi
 echo "==> Publishing GitHub Release $TAG (commit ${COMMIT_SHA:0:7}) ..."
 
 GH_ARGS=(release create "$TAG" "${ASSETS[@]}" --title "$TITLE" --target "$COMMIT_SHA" --repo "github.com/$REPO")
@@ -491,6 +546,6 @@ else
   GH_ARGS+=(--latest=false)
 fi
 
-if [[ "$TARGET_APP" == NeonHarbor ]]; then check_harbor_pair SHA256SUMS.txt; fi
+if [[ -n "$STRICT_STAGE" ]]; then check_staging SHA256SUMS.txt; fi
 gh "${GH_ARGS[@]}"
 echo "==> Release $TAG published successfully."
