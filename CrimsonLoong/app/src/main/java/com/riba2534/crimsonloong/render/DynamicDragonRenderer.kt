@@ -19,6 +19,7 @@ import com.pico.spatial.core.ecs.resource.RawMeshStreamLayout
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.DEG2RAD
 import com.riba2534.crimsonloong.core.DragonPose
 import com.riba2534.crimsonloong.core.DragonDetail
@@ -463,7 +464,7 @@ class DynamicDragonRenderer(
             pose.evaluateSpine(nSegs, spC, spT, spN, spB, spR)
 
             // Bulk write only the dynamic stream. UV and colours stay resident.
-            skinUploads++
+            if (BuildConfig.DEBUG) skinUploads++
             run {
                 var off = 0
                 for (i in 0..nSegs) {

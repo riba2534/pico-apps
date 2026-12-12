@@ -7,6 +7,7 @@ import com.pico.spatial.core.ecs.resource.Material
 import com.pico.spatial.core.ecs.resource.MeshInstancesResource
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.math.Transform
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.Tree
 import com.riba2534.crimsonloong.core.Vec3
 
@@ -50,7 +51,7 @@ class GroveRenderer(
                 })
             }
         }
-        Log.i("CrimsonWorld", "grove trees=${trees.size} near=${entries.count { it.near }} batches=10")
+        if (BuildConfig.DEBUG) Log.i("CrimsonWorld", "grove trees=${trees.size} near=${entries.count { it.near }} batches=10")
     }
 
     fun update(eye: Vec3) {

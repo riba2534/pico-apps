@@ -1,5 +1,6 @@
 package com.riba2534.crimsonloong.core
 
+import com.riba2534.crimsonloong.BuildConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -154,7 +155,7 @@ class DragonTrack private constructor(
     /** Knots are scratch data, valid until the next different film time. */
     private fun basePose(rawTime: Float): DragonPose {
         if (rawTime == cachedTime) return cachedPose
-        fullSamples++
+        if (BuildConfig.DEBUG) fullSamples++
         val dur = (nFrames - 1) / fps
         val t = clamp(rawTime, 0f, dur)
         val fIdx = t * fps

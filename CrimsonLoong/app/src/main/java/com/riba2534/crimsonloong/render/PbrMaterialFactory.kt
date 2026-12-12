@@ -17,6 +17,7 @@ import com.pico.spatial.core.ecs.resource.TextureMipmapMode
 import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.ProceduralTextureData
 import android.os.SystemClock
 import android.util.Log
@@ -50,15 +51,15 @@ class PbrMaterialFactory(private val assets: AssetManager) {
 
     /** Two concurrent decoders bound transient memory. Only the stage thread creates SDK resources. */
     suspend fun warmTextures(onProgress: (Float, String) -> Unit) = coroutineScope {
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         val pack = withContext(Dispatchers.Default) { WonderPack.read(assets.open(WonderPack.FILE)) }
-        val unpack = SystemClock.elapsedRealtime()
+        val unpack = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         for ((_, data) in pack) {
             uploadProcedural(data)
             yield()
         }
-        val uploaded = SystemClock.elapsedRealtime()
-        Log.i("CrimsonWorld", "wonder maps=${pack.size} inflateMs=${unpack - t0} uploadMs=${uploaded - unpack}")
+        val uploaded = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i("CrimsonWorld", "wonder maps=${pack.size} inflateMs=${unpack - t0} uploadMs=${uploaded - unpack}")
         val paths = assets.list("textures").orEmpty().filter {
             it.endsWith(".png")
         }.map { "textures/$it" } + "sky/sky_storm.png"
@@ -66,25 +67,28 @@ class PbrMaterialFactory(private val assets: AssetManager) {
         var nativeMs = 0L
         var count = 0
         for (pair in paths.chunked(2)) {
-            val jobs = pair.map { path -> async(Dispatchers.Default) {
-                val since = SystemClock.elapsedRealtimeNanos()
-                val bitmap = decode(path)
-                bitmap to (SystemClock.elapsedRealtimeNanos() - since)
+            // Each decoder owns its slot. Release hands the bitmap straight to the upload loop.
+            val durations = if (BuildConfig.DEBUG) LongArray(pair.size) else null
+            val jobs = pair.mapIndexed { index, path -> async(Dispatchers.Default) {
+                if (BuildConfig.DEBUG && durations != null) {
+                    val since = SystemClock.elapsedRealtimeNanos()
+                    decode(path).also { durations[index] = SystemClock.elapsedRealtimeNanos() - since }
+                } else decode(path)
             } }
             for ((i, job) in jobs.withIndex()) {
-                val (bmp, duration) = job.await()
-                decodeNs += duration
-                val start = SystemClock.elapsedRealtime()
+                val bmp = job.await()
+                if (BuildConfig.DEBUG && durations != null) decodeNs += durations[i]
+                val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
                 val path = pair[i]
                 val linear = path.endsWith("_normal.png") || path.endsWith("_metallic.png") || path.endsWith("_roughness.png")
                 upload(path, linear, bmp)
-                nativeMs += SystemClock.elapsedRealtime() - start
+                if (BuildConfig.DEBUG) nativeMs += SystemClock.elapsedRealtime() - start
                 count++
                 yield()
             }
             onProgress(0.32f + 0.28f * count / paths.size, "正在铺陈山水与鳞甲 · $count / ${paths.size}")
         }
-        Log.i("CrimsonWorld", "png count=$count totalMs=${SystemClock.elapsedRealtime() - uploaded} decodeWorkerMs=${decodeNs / 1_000_000L} nativeCallsMs=$nativeMs")
+        if (BuildConfig.DEBUG) Log.i("CrimsonWorld", "png count=$count totalMs=${SystemClock.elapsedRealtime() - uploaded} decodeWorkerMs=${decodeNs / 1_000_000L} nativeCallsMs=$nativeMs")
     }
 
     private fun decode(path: String): Bitmap {

@@ -57,6 +57,7 @@ import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
 import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.CrimsonApp
 import com.riba2534.crimsonloong.CrimsonSystem
 import com.riba2534.crimsonloong.CrimsonUiState
@@ -106,7 +107,7 @@ fun HomeStage() {
 
         val hmd = HMDTrackingProvider()
         val hmdStart = hmd.start()
-        Log.i(
+        if (BuildConfig.DEBUG) Log.i(
             "CrimsonInput",
             "Tracking started: ctrlStart=$ctrlStart ctrlState=${controllers.state} ctrlSupport=${controllers.supportState} " +
                 "hmdStart=$hmdStart hmdSupport=${hmd.supportState}",

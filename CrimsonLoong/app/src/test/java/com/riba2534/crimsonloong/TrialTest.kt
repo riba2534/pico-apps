@@ -195,7 +195,8 @@ class TrialTest {
                 val sec = i / 15f
                 val pose = track.sample(sec)
                 val animated = track.sample(sec, overlay = overlay)
-                assertEquals(i+1, track.fullSamples)
+                assertSame(pose, track.sample(sec))
+                assertEquals(if (BuildConfig.DEBUG) i + 1 else 0, track.fullSamples)
                 assertSame(pose.knotC, animated.knotC)
                 pose.evaluateSpine(128, c,t,n,b,r)
                 assertTrue(c.all { it.isFinite() } && r.all { it in 0f..4f })
@@ -272,8 +273,25 @@ class TrialTest {
         timer.tick(1L) {}
         assertEquals(.02f, timer.tick(20_000_001L) {}, .00001f)
         assertEquals(1.12f, timer.tick(1_140_000_001L) { log = it }, .00001f)
-        assertTrue(log.endsWith("n=2 ns=20000000,1120000000"))
+        assertEquals(2f / 1.14f, timer.fps, .00001f)
+        if (BuildConfig.DEBUG) assertTrue(log.endsWith("n=2 ns=20000000,1120000000"))
+        else assertEquals("", log)
         timer.reset()
+        assertEquals(0f, timer.fps, 0f)
         assertEquals(0f, timer.tick(90_000_000_001L) {}, 0f)
+    }
+
+    @Test fun panelRateSurvivesFullWindowAndClockReset() {
+        val timer = UpdateWindow()
+        var callbacks = 0
+        repeat(161) { i ->
+            timer.tick(1L + i * 5_000_000L) { callbacks++ }
+        }
+        assertEquals(200f, timer.fps, 0f)
+        assertEquals(if (BuildConfig.DEBUG) 1 else 0, callbacks)
+        timer.reset()
+        repeat(41) { i -> timer.tick(2_000_000_000L + i * 25_000_000L) { callbacks++ } }
+        assertEquals(40f, timer.fps, 0f)
+        assertEquals(if (BuildConfig.DEBUG) 2 else 0, callbacks)
     }
 }

@@ -16,6 +16,7 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Transform
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.AtmosphereState
 import com.riba2534.crimsonloong.core.ClothFlutterData
 import com.riba2534.crimsonloong.core.DragonTrack
@@ -295,7 +296,7 @@ object WorldSceneBuilder {
         onSkyReady: (Entity) -> Unit,
         onProgress: (Float, String) -> Unit,
     ): CrimsonWorldRefs {
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         onProgress(0.05f, "正在解析赤龍圣谷高精度三维网格与轨线…")
 
         val decoded = withContext(Dispatchers.Default) {
@@ -326,7 +327,7 @@ object WorldSceneBuilder {
                 if (k.startsWith("flora_")) {
                     val far = Grove.distant(raw, k.endsWith("_fol"), k.contains("pine"))
                     meshes["${k}_far"] = ParsedCMesh.fromRaw(far)
-                    Log.i(TAG, "$k triangles=${raw.indexCount / 3} far=${far.indexCount / 3}")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "$k triangles=${raw.indexCount / 3} far=${far.indexCount / 3}")
                 }
                 meshes[k] = ParsedCMesh.fromRaw(raw)
             }
@@ -343,8 +344,8 @@ object WorldSceneBuilder {
             val anchors = FilmAnchors.parseJson(am.open("meshes/dragon_rails.json").bufferedReader().use { it.readText() })
             DecodedAssets(meshes, insts, trees, lanternRecords, clothFlutter, redTrack, whiteTrack, anchors)
         }
-        val tDecode = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Decoded ${decoded.meshes.size} meshes & 2 CANM tracks in ${tDecode - t0} ms")
+        val tDecode = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Decoded ${decoded.meshes.size} meshes & 2 CANM tracks in ${tDecode - t0} ms")
         onProgress(0.25f, "正在构建高清暮云苍穹与立体光影…")
         yield()
 
@@ -360,7 +361,7 @@ object WorldSceneBuilder {
         }
 
         // ---- 1) Volumetric Cloud Sky Domes (proven Bitmap -> TextureResource.create + depthWrite = true) ----
-        Log.i(TAG, "rawMesh uploadMs=${SystemClock.elapsedRealtime() - tDecode}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "rawMesh uploadMs=${SystemClock.elapsedRealtime() - tDecode}")
         onProgress(0.32f, "正在展开暮云天穹与雷暴穹顶…")
         yield()
         val skyRoot = Entity().apply { setName("sky_root") }
@@ -379,7 +380,7 @@ object WorldSceneBuilder {
         val duskSkyEntity = ModelEntity(duskSkyMesh, duskSkyMat).apply { setName("sky_dusk") }
         skyRoot.addChild(duskSkyEntity)
         onSkyReady(skyRoot)
-        Log.i(TAG, "Interactive sky readyMs=${SystemClock.elapsedRealtime() - t0}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "Interactive sky readyMs=${SystemClock.elapsedRealtime() - t0}")
         matFactory.warmTextures(onProgress)
         val stormSkyOpaqueMat = matFactory.createUnlit(
             texturePath = "sky/sky_storm.png",
@@ -822,8 +823,8 @@ object WorldSceneBuilder {
         yield()
         val vfx = VfxSystem(worldRoot, matFactory)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Built Crimson Loong world in $totalMs ms")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Built Crimson Loong world in $totalMs ms")
         onProgress(1.0f, "赤龍已苏醒")
 
         return CrimsonWorldRefs(

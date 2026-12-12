@@ -1,8 +1,11 @@
 package com.riba2534.crimsonloong.core
 
+import com.riba2534.crimsonloong.BuildConfig
+
 /** Monotonic ECS callback intervals, independent of SDK simulation deltas and display submissions. */
 class UpdateWindow {
-    private val samples = LongArray(160)
+    private companion object { const val CAPACITY = 160 }
+    private val samples = if (BuildConfig.DEBUG) LongArray(CAPACITY) else null
     private var previous = 0L
     private var count = 0
     private var total = 0L
@@ -16,22 +19,25 @@ class UpdateWindow {
         fps = 0f
     }
 
-    fun tick(nowNs: Long, emit: (String) -> Unit): Float {
+    fun tick(nowNs: Long, emit: ((String) -> Unit)? = null): Float {
         val diff = nowNs - previous
         val first = previous == 0L
         previous = nowNs
         if (first || diff <= 0L) return 0f
-        samples[count++] = diff
+        if (BuildConfig.DEBUG) samples?.set(count, diff)
+        count++
         total += diff
-        if (total >= 1_000_000_000L || count == samples.size) {
+        if (total >= 1_000_000_000L || count == CAPACITY) {
             fps = count * 1_000_000_000f / total
-            val raw = buildString {
-                for (i in 0 until count) {
-                    if (i > 0) append(',')
-                    append(samples[i])
+            if (BuildConfig.DEBUG && emit != null && samples != null) {
+                val raw = buildString {
+                    for (i in 0 until count) {
+                        if (i > 0) append(',')
+                        append(samples[i])
+                    }
                 }
+                emit("endNs=$nowNs n=$count ns=$raw")
             }
-            emit("endNs=$nowNs n=$count ns=$raw")
             count = 0
             total = 0L
         }

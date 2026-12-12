@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.SystemClock
 import android.util.Log
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.FilmBeats
 import com.riba2534.crimsonloong.core.WorldSpaceMapper
 import com.riba2534.crimsonloong.core.clamp
@@ -75,7 +76,7 @@ class ScoreAudio(context: Context) {
             am.openFd("audio/gong_chime.wav").use { sfxGong = pool.load(it, 1) }
             soundPool = pool
         }.onFailure {
-            Log.w(TAG, "SoundPool init failed: ${it.message}")
+            Log.w(TAG, if (BuildConfig.DEBUG) "SoundPool init failed: ${it.message}" else "SoundPool init failed")
         }
     }
 
@@ -102,7 +103,7 @@ class ScoreAudio(context: Context) {
             mediaPlayer = mp
             prepared = true
         }.onFailure {
-            Log.w(TAG, "Score MediaPlayer init failed: ${it.message}")
+            Log.w(TAG, if (BuildConfig.DEBUG) "Score MediaPlayer init failed: ${it.message}" else "Score MediaPlayer init failed")
         }
     }
 
@@ -118,7 +119,7 @@ class ScoreAudio(context: Context) {
                 sfxThunder = pool.load(wavFile.absolutePath, 1)
             }
         }.onFailure {
-            Log.w(TAG, "Procedural thunder SFX init failed: ${it.message}")
+            Log.w(TAG, if (BuildConfig.DEBUG) "Procedural thunder SFX init failed: ${it.message}" else "Procedural thunder SFX init failed")
         }
     }
 
@@ -169,7 +170,7 @@ class ScoreAudio(context: Context) {
             }
             lastWantedPlay = wantPlay
         }.onFailure {
-            Log.w(TAG, "Audio sync warning: ${it.message}")
+            Log.w(TAG, if (BuildConfig.DEBUG) "Audio sync warning: ${it.message}" else "Audio sync warning")
         }
     }
 
