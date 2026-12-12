@@ -51,6 +51,7 @@ class Ride(val track: Track) {
     val gap get() = (track.targets.getOrNull(next) ?: Double.POSITIVE_INFINITY)-s
     val window get() = max(2.0, speed*.39)
     val ready get() = abs(gap) <= window
+    val canCapture get() = challenge && phase==Phase.MOVING && elapsed>=cooldown && ready
     val lifting get() = s < track.distance(137)
     val braking get() = s > track.length-74
 

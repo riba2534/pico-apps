@@ -55,7 +55,9 @@ fun HomeStage() {
         }
         pads.addControllerActionListener(buttons)
         hmd.addListener(listener)
-        Log.i("Sky47","tracking start=${hmd.start()} pads=${pads.start()}")
+        val headStatus=hmd.start()
+        val padStatus=pads.start()
+        if(BuildConfig.DEBUG) Log.i("Sky47","tracking start=$headStatus pads=$padStatus")
         engine.haptic={ pulse,hand -> feedback.feedback(pulse,hand) }
         CoasterSystem.owner=engine
         registerSystem<CoasterSystem>()
@@ -98,7 +100,7 @@ fun HomeStage() {
     }
     SpatialView(modifier=Modifier.fillMaxSize(),attachments={
         AttachmentPanel("ticket",IntSize(1152,738)) { Ticket(engine,engine.ticket) }
-        AttachmentPanel("meter",IntSize(1114,122)) { Meter(engine,engine.meter) }
+        AttachmentPanel("meter",IntSize(1114,122)) { Meter(engine) }
     },initial={ content,attachments ->
         val renderer=Renderer(engine.ride.track)
         renderer.build(context)
@@ -107,6 +109,7 @@ fun HomeStage() {
         content.addEntity(renderer.mask)
         attachments.entity("ticket")?.let { content.addEntity(it); engine.menu=it }
         attachments.entity("meter")?.let { content.addEntity(it); engine.strip=it; it.enabled=false }
+        if(BuildConfig.DEBUG) engine.trial?.attach { content.addEntity(it) }
         engine.scene=renderer
     })
 }
@@ -116,9 +119,9 @@ private val mint=Color(0xff77f2db)
 private val navy=Color(0xec10283a)
 
 @Composable
-private fun Action(engine: Engine,c: Command,label: String) {
+private fun Action(engine: Engine,c: Command,label: String,ready: Boolean=false) {
     val main=c==Command.GO
-    val highlight=main || (c==Command.SHOT && engine.meter.ready)
+    val highlight=main || (c==Command.SHOT && ready)
     val ink=if(highlight) Color(0xff142735) else Color.White
     Button(onClick={ engine.post(c) },
         modifier=if(main) Modifier.width(248.dp).height(58.dp) else Modifier.height(42.dp),
@@ -171,9 +174,45 @@ private fun Ticket(e: Engine,h: Panel) {
     }
 }
 
+// Keep one atomic Panel publication. Observe its fields at the leaf that renders them,
+// so a speed change doesn't invalidate the pointer handler, row or either button.
+@Stable
+internal class MeterFields(read: ()->Panel) {
+    private fun <T> field(source: ()->T) = derivedStateOf(structuralEqualityPolicy(),source)
+    val challenge by field { read().challenge }
+    val notice by field { read().notice }
+    val speed by field { read().speed }
+    val height by field { read().height }
+    val hits by field { read().hits }
+    val score by field { read().score }
+    val cue by field { read().cue }
+    val ready by field { read().ready }
+}
+
 @Composable
-private fun Meter(e: Engine,h: Panel) {
-    if(BuildConfig.DEBUG) SideEffect { e.panelApplied(h.phase) }
+private fun MeterNotice(h: MeterFields) {
+    Text(h.notice,style=PicoTheme.typography.titleMedium,color=cream)
+}
+
+@Composable
+private fun MeterMotion(h: MeterFields) {
+    Text("${h.speed} km/h   ·   ${h.height} m",style=PicoTheme.typography.titleMedium,color=Color.White)
+}
+
+@Composable
+private fun MeterScore(h: MeterFields) {
+    Text("${h.hits}/12   ${h.score} 分",style=PicoTheme.typography.bodyLarge,color=mint)
+}
+
+@Composable
+private fun MeterShutter(e: Engine,h: MeterFields) {
+    Action(e,Command.SHOT,h.cue,h.ready)
+}
+
+@Composable
+private fun Meter(e: Engine) {
+    if(BuildConfig.DEBUG) e.trial?.MeterTrace(e)
+    val h=remember(e) { MeterFields { e.meter } }
     val ray=Modifier.pointerInput(e) {
         try {
             awaitPointerEventScope {
@@ -188,11 +227,12 @@ private fun Meter(e: Engine,h: Panel) {
     Row(ray.fillMaxSize().background(navy,RoundedCornerShape(35.dp)),
         horizontalArrangement=Arrangement.spacedBy(21.dp,Alignment.CenterHorizontally),
         verticalAlignment=Alignment.CenterVertically) {
-        Text(h.notice,style=PicoTheme.typography.titleMedium,color=cream)
-        Text("${h.speed} km/h   ·   ${h.height} m",style=PicoTheme.typography.titleMedium,color=Color.White)
+        MeterNotice(h)
+        if(BuildConfig.DEBUG && e.trial!=null) e.trial.Caption(e) { MeterMotion(h) }
+        else MeterMotion(h)
         if(h.challenge) {
-            Text("${h.hits}/12   ${h.score} 分",style=PicoTheme.typography.bodyLarge,color=mint)
-            Action(e,Command.SHOT,h.cue)
+            MeterScore(h)
+            MeterShutter(e,h)
         }
         Action(e,Command.PAUSE,"暂停")
     }

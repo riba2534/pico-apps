@@ -23,6 +23,7 @@ data class Panel(val phase: Phase=Phase.PLATFORM, val mode: Mode=Mode.CALM, val 
                  val cue: String="",val ready: Boolean=false,val tracked: Boolean=false)
 
 class Engine(context: Context) {
+    internal val trial=if(BuildConfig.DEBUG) MeterTrial() else null
     val ride=Ride(Track())
     val sound=Sound(context)
     private val prefs=context.getSharedPreferences("summit",Context.MODE_PRIVATE)
@@ -131,8 +132,10 @@ class Engine(context: Context) {
         }
     }
 
+    private val shutter=Shutter()
     private fun panels(f: Frame,now: Long,force: Boolean) {
         val show=!ride.moving
+        val visibleBefore=visible
         if(force || visible==null) {
             menu?.place(seat.ticket,seat.ticketRotation)
             strip?.place(seat.meter,seat.meterRotation)
@@ -144,7 +147,12 @@ class Engine(context: Context) {
             strip?.enabled=!show
         }
         val current=if(show) ticket else meter
-        if(now-lastPanel<105_000_000L && !force && current.phase==ride.phase) return
+        val edge=!show && shutter.changed(ride)
+        if(now-lastPanel<105_000_000L && !force && current.phase==ride.phase && visibleBefore==show) {
+            if(edge) meter=current.copy(ready=ride.canCapture,cue=shutter.label(ride),
+                hits=ride.hits,score=ride.score)
+            return
+        }
         lastPanel=now
         if(show) {
             ticket=Panel(ride.phase,ride.mode,ride.challenge,ride.vignette,ride.reason,
@@ -162,15 +170,10 @@ class Engine(context: Context) {
             f.mark<765 -> "碧湾掠水"
             else -> "松林返航"
         }
-        val cue=when {
-            ride.feedback.isNotEmpty() -> ride.feedback
-            ride.ready -> "现在拍摄"
-            ride.gap<70 -> "距环 ${ride.gap.roundToInt()} m"
-            else -> "等待星环"
-        }
         meter=Panel(ride.phase,challenge=ride.challenge,notice=hint,
             speed=(ride.renderedSpeed*3.6).roundToInt(),height=f.p.y.roundToInt(),
-            score=ride.score,hits=ride.hits,cue=if(ride.challenge) cue else "",ready=ride.ready)
+            score=ride.score,hits=ride.hits,cue=shutter.label(ride),
+            ready=if(ride.challenge) ride.canCapture else ride.ready)
     }
 
     fun update() {
@@ -192,7 +195,7 @@ class Engine(context: Context) {
         lastPose=if(poseValid) p else null
         tracked=poseValid && now-stableSince>=180_000_000L
         if(tracked!=prevTracked) {
-            Log.i("Sky47","tracking=$tracked active=$active focused=$focused")
+            if(BuildConfig.DEBUG) Log.i("Sky47","tracking=$tracked active=$active focused=$focused")
             prevTracked=tracked
             if(!tracked) controls.clearButtons()
         }
@@ -212,7 +215,9 @@ class Engine(context: Context) {
         if(!active || !focused || !tracked || ride.phase==Phase.PAUSED) sound.pause() else sound.resume()
         val audio=if(trace) SystemClock.elapsedRealtimeNanos() else 0L
         if(ride.phase!=old) {
-            Log.i("Sky47","phase=${ride.phase} reason=${ride.reason} s=${ride.s} time=${ride.elapsed} score=${ride.score} mode=${ride.mode}")
+            if(BuildConfig.DEBUG) {
+                Log.i("Sky47","phase=${ride.phase} reason=${ride.reason} s=${ride.s} time=${ride.elapsed} score=${ride.score} mode=${ride.mode}")
+            }
             if(ride.phase==Phase.RESULT) {
                 sound.cue("welcome")
                 if(ride.challenge && ride.score>best) {
@@ -243,6 +248,7 @@ class Engine(context: Context) {
         if(trace) { transitionStart=now; awaiting=ride.phase }
         panels(f,now,recenter!=null)
         if(BuildConfig.DEBUG) {
+            if(lastPanel==now || trace || trial?.moved==true) trial?.sync(strip,seat,meter,ride.moving)
             val end=SystemClock.elapsedRealtimeNanos()
             val reused=previousPanel===(if(ride.moving) meter else ticket)
             if(trace) {
@@ -250,7 +256,7 @@ class Engine(context: Context) {
                 Log.i("Sky47","switch=$old->${ride.phase} us inputSim=${(simulated-now)/1000} " +
                     "audioGate=${(audio-simulated)/1000} eventsSave=${(saved-audio)/1000} " +
                     "scene=${(rendered-saved)/1000} mixQueue=${(mixed-rendered)/1000} " +
-                    "panels=${(end-mixed)/1000} total=${(end-now)/1000} reused=$reused")
+                    "panels=${(end-mixed)/1000} total=${(end-now)/1000} reused=$reused ${trial?.report()}")
             }
             if(dt>0) {
                 val flags=(if(ride.phase==Phase.MOVING) 1 else 0) or (if(trace) 2 else 0) or
@@ -277,6 +283,8 @@ private class FrameLog {
     private var n=0
     fun push(delta: Double,f: Frame,r: Ride,rails: Int,flags: Int,
              total: Long,scene: Long,mix: Long,panel: Long) {
+        // Unminified builds also retain uncalled methods in the DEX.
+        if(!BuildConfig.DEBUG) return
         work.put(flags.toByte()).putInt((total/1000).toInt()).putInt((scene/1000).toInt())
             .putInt((mix/1000).toInt()).putInt((panel/1000).toInt())
         times[n++]=(delta*1e6).roundToInt()

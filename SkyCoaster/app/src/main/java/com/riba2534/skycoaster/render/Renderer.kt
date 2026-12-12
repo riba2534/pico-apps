@@ -91,7 +91,7 @@ class Renderer(val track: Track) {
     var vertices=0
 
     suspend fun build(context: Context) {
-        val start=SystemClock.elapsedRealtime()
+        val start=if(BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         val way=Way(track)
         val atlas=withContext(Dispatchers.Default) {
             listOf("surface","metal","rough","normal","landscape").map { name ->
@@ -117,7 +117,7 @@ class Renderer(val track: Track) {
             ModelEntity(res,material).also { it.setName(name); parent.addChild(it) }
         suspend fun resource(name: String,make: ()->Mesh): MeshResource {
             val m=withContext(Dispatchers.Default) { make() }
-            triangles+=m.size/3; vertices+=m.count
+            if(BuildConfig.DEBUG) { triangles+=m.size/3; vertices+=m.count }
             return m.upload(name)
         }
         suspend fun add(name: String,parent: Entity=world,material: Material=solid,make: ()->Mesh) =
@@ -161,15 +161,17 @@ class Renderer(val track: Track) {
             far+=add("span$i",world,solid) { way.rails(i,false) }.apply { enabled=false }
             if(i%3==2) yield()
         }
-        Log.i("Sky47","built ms=${SystemClock.elapsedRealtime()-start} vertices=$vertices triangles=$triangles " +
-            "inspect=${BuildConfig.INSPECT_PITCH} fullPBR=${BuildConfig.REFERENCE_TRIM} allSectors=${BuildConfig.ALL_SECTORS}")
+        if(BuildConfig.DEBUG) {
+            Log.i("Sky47","built ms=${SystemClock.elapsedRealtime()-start} vertices=$vertices triangles=$triangles " +
+                "inspect=${BuildConfig.INSPECT_PITCH} fullPBR=${BuildConfig.REFERENCE_TRIM} allSectors=${BuildConfig.ALL_SECTORS}")
+        }
     }
 
     // Distinguish occasional visibility/material writes from continuous pose updates.
     var changedProperties=false
         private set
     private fun sectors(eye: V,look: V) {
-        activeRails=0
+        if(BuildConfig.DEBUG) activeRails=0
         for(i in centres.indices) {
             val v=centres[i]-eye
             val d=v.length()
@@ -183,7 +185,7 @@ class Renderer(val track: Track) {
                 far[i].enabled=visible && !detail
                 drawn[i]=visible; fine[i]=detail
             }
-            if(visible) activeRails++
+            if(BuildConfig.DEBUG && visible) activeRails++
         }
     }
 

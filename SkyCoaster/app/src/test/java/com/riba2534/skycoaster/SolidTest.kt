@@ -9,6 +9,78 @@ import kotlin.math.*
 class SolidTest {
     private val t=Track()
     private val way=Way(t)
+    @Test fun cliffShoulders() {
+        // The high outer islands seen on the hairpin use at least 40 radial samples.
+        var maxStep=.0
+        for(seed in (-100..-88)+(100..112)) {
+            fun sample(i: Int,k: Int)=Fjord.hillside(1.0,1.0,seed,2*PI*i/40,k/12.0)
+            fun radius(p: V)=hypot(p.x,p.z)
+            for(i in 0 until 40) {
+                var previous=sample(i,0)
+                assertEquals(.0,previous.y,1e-9)
+                for(k in 1..12) {
+                    val current=sample(i,k)
+                    assertTrue(current.y>previous.y && radius(current)<radius(previous))
+                    previous=current
+                }
+                maxStep=max(maxStep,abs(previous.y-sample(i+1,12).y))
+                assertTrue(radius(previous) in 0.19..0.41)
+            }
+            for(k in 0..12) assertTrue((sample(40,k)-sample(0,k)).length()<1e-9)
+        }
+        println("largest adjacent normalized crest step=$maxStep")
+        assertTrue(maxStep<.065)
+    }
+
+    @Test fun waterfallMeshClearance() {
+        val mesh=Fjord.valley()
+        // Cast towards the island using the uploaded triangle coordinates, not a
+        // second copy of the intended slope. Exclude the foam at the foot.
+        val patch=buildList {
+            for(k in 0 until mesh.size step 3) {
+                val a=point(mesh,mesh.indices[k])
+                if(a.x !in 65.0..94.0 || a.z !in -47.0.. -15.0) continue
+                add(Triple(a,point(mesh,mesh.indices[k+1]),point(mesh,mesh.indices[k+2])))
+            }
+        }
+        val curtain=patch.filter { (a,b,c) -> minOf(a.y,b.y,c.y)<0 && maxOf(a.y,b.y,c.y)>34 }
+        assertTrue(curtain.isNotEmpty())
+        val rock=patch-curtain.toSet()
+        fun hit(t: Triple<V,V,V>,eye: V,ray: V): Double {
+            val (a,b,c)=t
+            val u=b-a; val v=c-a
+            val p=ray cross v
+            val det=u dot p
+            if(abs(det)<1e-10) return Double.POSITIVE_INFINITY
+            val d=eye-a
+            val i=(d dot p)/det
+            val q=d cross u
+            val j=(ray dot q)/det
+            if(i< -1e-7 || j< -1e-7 || i+j>1.0000001) return Double.POSITIVE_INFINITY
+            val distance=(v dot q)/det
+            return if(distance>0) distance else Double.POSITIVE_INFINITY
+        }
+        val eyes=listOf(624,640,650,659,670,687).flatMap { mark ->
+            val p=t.frame(t.distance(mark)).at(.0,Track.EYE)
+            val right=((V(80.5,17.25,-31.0)-p) cross Y).unit()
+            listOf(p-right*.032,p+right*.032)
+        }
+        var margin=Double.POSITIVE_INFINITY
+        for(y in listOf(2.51,4.13,9.0,17.25,22.3,31.0,34.98)) for(j in -15..15) {
+            val p=V(90.0,y,-31.0+j*.5)
+            val water=curtain.minOf { hit(it,p,-X) }
+            val ground=rock.minOf { hit(it,p,-X) }
+            assertTrue("uncovered sheet or bank at $p",water.isFinite() && ground.isFinite())
+            margin=min(margin,ground-water)
+            if(y>=4) for(eye in eyes) {
+                val ray=p-X*water-eye
+                assertTrue("rock ahead of sheet at $p from $eye",rock.none { hit(it,eye,ray)<1-1e-6 })
+            }
+        }
+        println("waterfall minimum horizontal clearance=$margin")
+        assertTrue(margin>.22)
+    }
+
     @Test fun sectorSeams() {
         var total=0
         var largest=0.0
