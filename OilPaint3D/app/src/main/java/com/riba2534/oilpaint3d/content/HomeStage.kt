@@ -235,6 +235,7 @@ private fun MixingPaintOverlay(h: StudioHudState) {
 
 @Composable
 private fun ReopenStudioPill(h: StudioHudState) {
+    val panel = h.panel
     val isAurora = h.activeScene == SceneId.AURORA
     val bg = if (isAurora) CardBgAurora else CardBgAutumn
     val border = if (isAurora) BorderAurora else BorderAutumn
@@ -247,7 +248,7 @@ private fun ReopenStudioPill(h: StudioHudState) {
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Button(onClick = { OilPaintApp.togglePanel(fromUi = true) }, size = ButtonDefaults.Small) {
+        Button(onClick = { OilPaintApp.setPanelExpanded(panel, true) }, size = ButtonDefaults.Small) {
             Text("展开画室 (Y)")
         }
     }
@@ -255,6 +256,7 @@ private fun ReopenStudioPill(h: StudioHudState) {
 
 @Composable
 private fun GalleryControlPanel(h: StudioHudState) {
+    val panel = h.panel
     val isAurora = h.activeScene == SceneId.AURORA
     val bg = if (isAurora) CardBgAurora else CardBgAutumn
     val guideBg = if (isAurora) GuideBgAurora else GuideBgAutumn
@@ -303,10 +305,12 @@ private fun GalleryControlPanel(h: StudioHudState) {
                 modifier = Modifier.weight(1f))
             ControllerBadge("L", h.leftConnected, accent)
             ControllerBadge("R", h.rightConnected, accent)
-            StudioButton(if (h.paused) "继续" else "暂停", Modifier.weight(.6f)) { OilPaintApp.studioAction(StudioAction.PAUSE) }
-            StudioButton("收起 Y", Modifier.weight(.7f)) { OilPaintApp.togglePanel() }
+            StudioButton(if (panel.paused) "继续" else "暂停", Modifier.weight(.6f)) { OilPaintApp.pressPause(panel) }
+            if (panel.canCollapse) {
+                StudioButton("收起 Y", Modifier.weight(.7f)) { OilPaintApp.setPanelExpanded(panel, false) }
+            }
         }
-        if (h.paused) {
+        if (panel.paused) {
             Text("画室已暂停。点继续恢复漫游和落笔。", color = accent, style = PicoTheme.typography.bodyMedium)
             return@Column
         }
@@ -353,13 +357,17 @@ private fun StudyPanel(h: StudioHudState, accent: Color) {
         StudyStep.GOLD -> "右扳机点画框右下金盏，松开后落笔"
         StudyStep.TRACE -> "按住右扳机，沿亮点连成一笔再松开"
         StudyStep.SEAL -> "到北窗看极光，再带金脊去溪桥"
-        StudyStep.FLOW -> "右扳机向${h.goal}引流，两片归湾即完成"
+        StudyStep.FLOW -> "瞄准${h.goal}金环中心，按住右扳机，偏了可重新瞄准"
         StudyStep.MISSED -> "叶片漂远了，向${h.goal}引流再试"
         StudyStep.COMPLETE -> "金叶归湾，画布已留印"
     }
     Text("借火入画    /    ${h.progress}", style = PicoTheme.typography.labelMedium, color = accent)
     Text(guide, style = PicoTheme.typography.bodyMedium, color = SubText)
-    Text(h.message.ifBlank { if (step < StudyStep.SEAL) "也可用下方辅助操作，青色圆钮撤销" else "已在本机保存画作" },
+    Text(h.message.ifBlank { when {
+        step == StudyStep.FLOW -> "两片归湾即完成，也可直接点下方引流按钮"
+        step < StudyStep.SEAL -> "也可用下方辅助操作，青色圆钮撤销"
+        else -> "已在本机保存画作"
+    } },
         style = PicoTheme.typography.bodySmall, color = MutedText)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val buttons = when {

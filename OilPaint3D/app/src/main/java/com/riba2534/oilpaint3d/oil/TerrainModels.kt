@@ -13,6 +13,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -449,6 +450,8 @@ class AutumnTerrain(val gridSize: Int = 193, archive: PaintArchive = PaintArchiv
         const val BRIDGE_HALF_LEN = 3.85f
         const val BRIDGE_HALF_W = 1.65f
         const val STREAM_HALF_W = 2.35f
+        const val BAY_U = .617f
+        const val BAY_OFFSET = .63f
 
         private fun catmullRomSpline(ctrl: Array<Vec2>, sub: Int): List<Vec2> {
             fun cp(i: Int) = ctrl[i.coerceIn(0, ctrl.lastIndex)]
@@ -682,6 +685,27 @@ class AutumnTerrain(val gridSize: Int = 193, archive: PaintArchive = PaintArchiv
     val streamNormal = Vec3(.015f, 1f, .013f).normalized()
 
     fun streamWidth(u: Float) = STREAM_HALF_W * (1f + .105f * sin(u * 11f + .5f))
+
+    private val baySection by lazy { sampleStream(BAY_U) }
+
+    /** Intersect the hand ray with the vertical cross-section through both
+     * ring centres. A seated hand may be almost level with the water. */
+    fun baySteering(origin: Vec3, direction: Vec3): Float? {
+        if (!origin.isFinite() || !direction.isFinite()) return null
+        val (center, tangent) = baySection
+        val forward = direction.x * tangent.x + direction.z * tangent.y
+        if (abs(forward) < .0001f) return null
+        val dx = center.x - origin.x
+        val dz = center.y - origin.z
+        val t = (dx * tangent.x + dz * tangent.y) / forward
+        if (t <= 0f) return null
+        val x = t * direction.x - dx
+        val z = t * direction.z - dz
+        val side = z * tangent.x - x * tangent.y
+        val reach = streamWidth(BAY_U) * BAY_OFFSET
+        // Absorb only floating point round-off at the two endpoints.
+        return if (abs(side) >= reach - .0001f) sign(side) else side / reach
+    }
 
     /** Push a streamline sideways before the two submerged pairs of timber piles. */
     fun flowPoint(u: Float, fraction: Float, lane: Float = fraction): Vec3 {

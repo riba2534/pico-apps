@@ -52,14 +52,14 @@ class SharedOilMaterials(
     @Suppress("unused") val whiteTex: TextureResource,
 )
 
-/** Choose one fixed-size upload for both eyes. A near-window view can exceed
- * the small mesh capacity and is then uploaded in full without dropping dabs. */
+/** One mesh for both eyes. Swap only after a successful upload. */
 class OutdoorBatch(
     val builder: StrokeMeshBuilder,
     private val full: Pair<Entity, MeshResource>,
-    private val compactBuilder: StrokeMeshBuilder,
-    private val compact: Pair<Entity, MeshResource>,
+    private val smaller: Array<StrokeMeshBuilder>,
+    private val models: List<Pair<Entity, MeshResource>>,
 ) {
+    private var active: Entity? = full.first
     var visible = builder.vertexCount / 4
         private set
     var submitted = visible
@@ -67,13 +67,16 @@ class OutdoorBatch(
 
     fun submit() {
         visible = builder.vertexCount / 4
-        val data = builder.finishQuads(compactBuilder)
-        val small = data === compactBuilder
-        val destination = if (small) compact else full
+        val data = builder.finishQuads(smaller)
+        val destination = if (data === builder) full else models[smaller.indexOf(data)]
         if (visible > 0 && !RawMeshFactory.updateDynamicVertices(destination.second, data)) return
         submitted = if (visible > 0) data.vertexCount / 4 else 0
-        if (full.first.selfEnabled != (!small && visible > 0)) full.first.enabled = !small && visible > 0
-        if (compact.first.selfEnabled != (small && visible > 0)) compact.first.enabled = small && visible > 0
+        val next = if (visible > 0) destination.first else null
+        if (next !== active) {
+            active?.enabled = false
+            next?.enabled = true
+            active = next
+        }
     }
 }
 
@@ -265,21 +268,24 @@ object SceneHost {
     }
 
     private suspend fun outdoorBatch(parent: Entity, name: String, data: StrokeMeshBuilder,
-                                     material: Material, capacity: Int): OutdoorBatch {
+                                     material: Material, vararg capacities: Int): OutdoorBatch {
         val full = uploadEntity(name, data, material, dynamic = true)
-        val small = StrokeMeshBuilder(capacity)
+        parent.addChild(full.first)
         val center = data.boundsCenter()
         val half = data.boundsHalf()
-        small.expandBounds(center.x, center.y, center.z, half.x, half.y, half.z)
         val black = Rgb(0f, 0f, 0f)
-        repeat(capacity) {
-            small.addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 0, black, black)
+        val smaller = Array(capacities.size) { StrokeMeshBuilder(capacities[it]) }
+        val models = smaller.mapIndexed { i, small ->
+            small.expandBounds(center.x, center.y, center.z, half.x, half.y, half.z)
+            repeat(capacities[i]) {
+                small.addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 0, black, black)
+            }
+            val model = uploadEntity("${name}_through_windows_$i", small, material, dynamic = true)
+            model.first.enabled = false
+            parent.addChild(model.first)
+            model
         }
-        val compact = uploadEntity("${name}_through_windows", small, material, dynamic = true)
-        compact.first.enabled = false
-        parent.addChild(full.first)
-        parent.addChild(compact.first)
-        return OutdoorBatch(data, full, small, compact)
+        return OutdoorBatch(data, full, smaller, models)
     }
 
     private suspend fun mountWanderer(
@@ -373,7 +379,8 @@ object SceneHost {
             val fallback = withContext(Dispatchers.Default) { AuroraSceneBuilder.buildAuroraVeilStrokes() }
             skyRoot.addChild(uploadEntity("aurora_veil_strokes", fallback, shared.glowAdditive).first)
         }
-        val rays = outdoorBatch(skyRoot, "aurora_rays_dyn", prep.auroraRaysDynamic, shared.glowAdditive, 384)
+        val rays = outdoorBatch(skyRoot, "aurora_rays_dyn", prep.auroraRaysDynamic, shared.glowAdditive,
+            384, 768, 1056)
         val (skyWonderEnt, skyWonderMesh) = uploadEntity("aurora_sky_wonder_dyn", prep.skyWonderDynamic, shared.glowAdditive, dynamic = true)
         skyRoot.addChild(skyWonderEnt)
         onProgress(0.86f, "装载极地山峰、峡湾倒影与针叶林 · Mounting landscape")

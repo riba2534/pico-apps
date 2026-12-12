@@ -102,11 +102,11 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         return dst
     }
 
-    /** Keep the original index layout in both meshes. Compact only after
+    /** Keep the original index layout in all meshes. Compact only after
      * culling, never truncate, and collapse any unused tail to zero area. */
-    internal fun finishQuads(compact: StrokeMeshBuilder): StrokeMeshBuilder {
-        check(streamingCount > 0 && compact.streamingCount > 0 && vertexCount % 4 == 0)
-        val dst = if (vertexCount <= compact.streamingCount) compact else this
+    internal fun finishQuads(compact: Array<StrokeMeshBuilder>): StrokeMeshBuilder {
+        check(streamingCount > 0 && vertexCount % 4 == 0)
+        val dst = compact.firstOrNull { vertexCount <= it.streamingCount } ?: this
         check(vertexCount <= dst.streamingCount)
         val written = vertexCount * 12
         if (dst !== this) scratch.copyInto(dst.scratch, endIndex = written)

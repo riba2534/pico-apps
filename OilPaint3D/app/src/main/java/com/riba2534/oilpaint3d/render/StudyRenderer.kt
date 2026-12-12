@@ -154,7 +154,7 @@ class StudyRenderer(parent: Entity, shared: SharedOilMaterials) {
                 val toEye = (eye - leaf).normalized()
                 l.addDab(leaf, Vec3.UP, (Vec3.UP cross toEye).normalized(), toEye, .45f, .5f, 6, study.color, white)
             }
-            val goal = water.flowPoint(.617f, study.bay)
+            val goal = water.flowPoint(AutumnTerrain.BAY_U, study.bay)
             val tint = if (study.step == StudyStep.COMPLETE) Rgb(.12f, 1f, .68f) else study.color
             for (i in 0..25) {
                 val a = i * TAU / 26f

@@ -4,7 +4,7 @@ import com.riba2534.oilpaint3d.oil.*
 import kotlin.math.*
 
 enum class StudyStep { GOLD, TRACE, SEAL, FLOW, MISSED, COMPLETE }
-enum class StudioAction { ENTER, GOLD, TRACE, REVERSE, UNDO, BRIDGE, LEFT, RIGHT, RETRY, RETURN, AGAIN, FREE, PAUSE, ANGLE, PILES, WINDOW }
+enum class StudioAction { ENTER, GOLD, TRACE, REVERSE, UNDO, BRIDGE, LEFT, RIGHT, RETRY, RETURN, AGAIN, FREE, ANGLE, PILES, WINDOW }
 
 /** Physical samples and assisted strokes both enter through trace(). Positions are
  * in the canvas plane, in metres. No scene entity or device pose goes into a save. */
@@ -39,6 +39,7 @@ class FireStudy {
     var steer = 0f
         private set
     val lateral = FloatArray(3)
+    private var hasFinalPositions = false
     var caught = 0
         private set
     private var assistedTime = -1f
@@ -48,7 +49,7 @@ class FireStudy {
     private var blockedStroke = false
     private var held = false
     private var next = 0
-    val bay get() = if (edition == 1) -.63f else .63f
+    val bay get() = if (edition == 1) -AutumnTerrain.BAY_OFFSET else AutumnTerrain.BAY_OFFSET
     val bayName get() = if (bay < 0f) "左湾" else "右湾"
     val direction get() = if (wet.size > 1) sign(wet.last().xy.x - wet.first().xy.x) else lines.lastOrNull()?.direction ?: 0f
     val pressure get() = wet.lastOrNull()?.pressure ?: lines.lastOrNull()?.pressure ?: 0f
@@ -203,6 +204,7 @@ class FireStudy {
     private fun resetWater() {
         elapsed = 0f; steer = 0f; running = false
         next = 0; caught = 0; lateral.fill(0f)
+        hasFinalPositions = false
         hint = ""
     }
 
@@ -237,7 +239,7 @@ class FireStudy {
     fun streamPoint(water: AutumnTerrain, i: Int, t: Float): Vec3 {
         val side = if (running || step != StudyStep.FLOW) lateral[i] else bay
         val route = course(i, t, side)
-        return water.flowPoint(.466f + .151f * t, route, laneCenter(i))
+        return water.flowPoint(lerp(.466f, AutumnTerrain.BAY_U, t), route, laneCenter(i))
     }
 
     fun tick(dt: Float) {
@@ -251,12 +253,13 @@ class FireStudy {
             val target = steer * .68f + wind + line.direction * .08f
             lateral[i] = damp(lateral[i], target, 1.22f + line.pressure, dt)
             if (t == 1f) {
-                if (abs(lateral[i] - bay) <= .29f) caught++
+                if (inBay(lateral[i])) caught++
                 next++
             }
         }
         if (next == 3) {
             running = false
+            hasFinalPositions = true
             step = if (caught >= 2) StudyStep.COMPLETE else StudyStep.MISSED
             savedRevision++
         }
@@ -264,7 +267,8 @@ class FireStudy {
 
     /** Returns true only when the study owns this hand. The trigger must be released
      * after a HUD click, tracking loss, pivot, scene transition or pigment pickup. */
-    fun input(scene: SceneId, frame: CanvasFrame, origin: Vec3, dir: Vec3, force: Float, valid: Boolean): Boolean {
+    fun input(scene: SceneId, frame: CanvasFrame, origin: Vec3, dir: Vec3, force: Float, valid: Boolean,
+              water: AutumnTerrain? = null): Boolean {
         if (assisting) return true
         val inStudio = scene == SceneId.AURORA && origin.distanceTo(frame.center) < 1.85f
         val atWater = scene == SceneId.AUTUMN && step == StudyStep.FLOW &&
@@ -277,10 +281,7 @@ class FireStudy {
         if (force < .12f) releaseRequired = false
         if (releaseRequired) return true
         if (atWater) {
-            if (pressed) {
-                // Project to the right bank relative to the current downstream tangent.
-                direct((-dir.x * .55f + dir.z * .84f) * 2.7f)
-            }
+            if (pressed) water?.baySteering(origin, dir)?.let { direct(it) }
             return true
         }
         val p = frame.hit(origin, dir)
@@ -305,8 +306,12 @@ class FireStudy {
         return true
     }
 
+    private fun inBay(offset: Float) = abs(offset - bay) <= .29f
+
     fun encode(): String = buildString {
-        append("1,$edition,${step.name},$undos,$attempts,$caught")
+        val version = if (hasFinalPositions) 2 else 1
+        append("$version,$edition,${step.name},$undos,$attempts,$caught")
+        if (hasFinalPositions) for (offset in lateral) append(",$offset")
         for (line in lines) {
             append('|')
             append(line.marks.joinToString(";") { "${it.xy.x},${it.xy.y},${it.pressure}" })
@@ -319,7 +324,7 @@ class FireStudy {
             val parts = data.split('|')
             require(parts.size in 1..4)
             val h = parts.first().split(',')
-            require(h.size == 6 && h[0] == "1")
+            require((h.size == 6 && h[0] == "1") || (h.size == 9 && h[0] == "2"))
             FireStudy().apply {
                 edition = h[1].toInt().also { require(it in 0..2) }
                 step = StudyStep.valueOf(h[2])
@@ -339,9 +344,20 @@ class FireStudy {
                     StudyStep.TRACE -> lines.size < 3
                     else -> lines.size == 3
                 })
-                if (step == StudyStep.COMPLETE) require(caught >= 2)
+                val settled = step == StudyStep.MISSED || step == StudyStep.COMPLETE
+                if (settled) require((step == StudyStep.COMPLETE) == (caught >= 2))
                 if (step == StudyStep.FLOW) resetWater()
-                if (step == StudyStep.MISSED || step == StudyStep.COMPLETE) lateral.fill(if (step == StudyStep.COMPLETE) bay else -bay)
+                if (h[0] == "2") {
+                    require(settled)
+                    for (i in lateral.indices) lateral[i] = h[6 + i].toFloatOrNull() ?: Float.NaN
+                    hasFinalPositions = lateral.all { it.isFinite() && abs(it) <= 1f } &&
+                        lateral.count { inBay(it) } == caught
+                }
+                if (settled && !hasFinalPositions) {
+                    // V1 only recorded a count. Keep its encoding and revision
+                    // untouched. Spread hits and misses on opposite banks.
+                    for (i in lateral.indices) lateral[i] = (if (i < caught) bay else -bay) + (i - 1) * .15f
+                }
             }
         }.getOrElse { FireStudy() }
     }

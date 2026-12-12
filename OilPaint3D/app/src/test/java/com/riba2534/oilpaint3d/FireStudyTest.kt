@@ -166,6 +166,104 @@ class FireStudyTest {
         }
     }
 
+    @Test fun aimingAtEitherRingMatchesItsButtonFromSeatedAndStandingHandPoses() {
+        val water = AutumnTerrain()
+        val loco = WandererLocomotion(water, water.spawn, 0f, 0f)
+        val bay = Viewpoint("bay", "回水湾", 7.62f, -14.48f, -2.16f, 0f)
+        val piles = Viewpoint("piles", "桥桩分流", 9.81f, -12.72f, 1.16f, 0f)
+        for (vp in listOf(bay, piles)) for (reverse in listOf(false, true)) {
+            val yaw = vp.yaw
+            val turn = Quat.fromYaw(yaw)
+            for (edition in 0..2) for (sit in listOf(true, false)) for (shift in listOf(0f, -.45f, .45f)) {
+                val g = FireStudy.restore("1,$edition,GOLD,0,0,0")
+                g.enter()
+                g.dip()
+                repeat(3) {
+                    g.assist(reverse)
+                    repeat(330) { g.paintAlong(frame, 1f / 90f) }
+                }
+                g.startWater()
+                val c = InteractionCoordinator().apply { canvas = frame; study = g }
+                loco.teleport(vp.x, vp.z, yaw, 0f)
+                if (sit) loco.sitByStream(if (vp == bay) .64f else .46f)
+                val head = Vec3(shift, 0f, 0f)
+                val eye = loco.trackedEye(Vec3.ZERO, 0f, head)
+                val hand = Vec3(.26f, -.28f, -.36f)
+                val origin = eye + turn.rotate(hand)
+                fun aim(bay: Float, force: Float) {
+                    val goal = water.flowPoint(AutumnTerrain.BAY_U, bay)
+                    val rot = Quat.lookRotation(turn.conjugate().rotate(goal - origin))
+                    val snapshot = DualControllerSnapshot(rightPose = HandPoseSnapshot(true, head + hand, rot),
+                        rightAction = HandActionSnapshot(triggerValue = force), hasActionSignal = true, actionAgeSec = 0f)
+                    c.update(.016f, SceneId.AUTUMN, eye, head, 0f, yaw, 0f, true, StagePanelPose(), snapshot, water)
+                }
+                val sign = kotlin.math.sign(g.bay)
+                aim(g.bay, 0f)
+                aim(-g.bay, .8f)
+                assertEquals(-sign, g.steer)
+                repeat(800) { g.tick(1f / 90f) }
+                assertEquals(StudyStep.MISSED, g.step)
+                g.startWater()
+                aim(g.bay, 0f)
+                aim(g.bay, .8f)
+                assertEquals(sign, g.steer)
+                val assisted = FireStudy.restore(g.encode()).apply { enter(); direct(sign) }
+                repeat(800) { g.tick(1f / 90f); assisted.tick(1f / 90f) }
+                assertEquals(StudyStep.COMPLETE, g.step)
+                assertEquals(assisted.caught, g.caught)
+                assertArrayEquals(assisted.lateral, g.lateral, 0f)
+                assertEquals(0, c.brushBuffer.activeCount)
+            }
+        }
+    }
+
+    @Test fun allSettledLeafCountsKeepExactPositionsAndLegacyCountsWithoutResaving() {
+        val water = AutumnTerrain(81)
+        val outcomes = mutableSetOf<Int>()
+        for (i in 0..100) {
+            val g = sealed()
+            g.startWater()
+            g.direct(i / 100f)
+            repeat(800) { g.tick(1f / 90f) }
+            if (!outcomes.add(g.caught)) continue
+            val saved = g.encode()
+            val restored = FireStudy.restore(saved)
+            restored.enter()
+            assertEquals(g.step, restored.step)
+            assertEquals(g.caught, restored.caught)
+            assertEquals(saved, restored.encode())
+            assertArrayEquals(g.lateral, restored.lateral, 0f)
+            for (k in 0..2) assertEquals(g.streamPoint(water, k, 1f), restored.streamPoint(water, k, 1f))
+            val header = saved.substringBefore('|').split(',').take(6).joinToString(",").replaceFirst("2,", "1,")
+            val legacy = header + "|" + saved.substringAfter('|')
+            val old = FireStudy.restore(legacy)
+            old.enter()
+            assertEquals(legacy, old.encode())
+            assertEquals(0, old.savedRevision)
+            assertEquals(3, old.lateral.toSet().size)
+            assertEquals(g.caught, old.lateral.count { abs(it - old.bay) <= .29f })
+            val corrupt = FireStudy.restore(saved.replaceFirst(",${g.lateral[0]},", ",NaN,"))
+            assertEquals(g.caught, corrupt.caught)
+            assertTrue(corrupt.lateral.all { it.isFinite() })
+            restored.undo()
+            assertEquals(StudyStep.TRACE, FireStudy.restore(restored.encode()).step)
+        }
+        assertEquals(setOf(0, 1, 2, 3), outcomes)
+    }
+
+    @Test fun crossingTheStreamIsContinuousAndInvalidRaysDoNotStartSteering() {
+        val water = AutumnTerrain(81)
+        val hand = Vec3(7.62f, 1.1f, -14.48f)
+        for (step in -10..10) {
+            val aim = step / 10f
+            val dir = (water.flowPoint(AutumnTerrain.BAY_U, aim * AutumnTerrain.BAY_OFFSET) - hand).normalized()
+            assertEquals(aim, water.baySteering(hand, dir)!!, .00001f)
+            assertNull(water.baySteering(hand, -dir))
+        }
+        assertNull(water.baySteering(hand, Vec3.UP))
+        assertNull(water.baySteering(hand, Vec3(Float.NaN, 0f, 0f)))
+    }
+
     @Test fun clearAndRedrawInTheSameTickAtCapacityBoundaries() {
         for (n in listOf(0, 1, 191, 192, 193, 385)) {
             val b = SpatialBrushRingBuffer()

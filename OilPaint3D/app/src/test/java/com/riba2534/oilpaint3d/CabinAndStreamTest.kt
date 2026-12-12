@@ -120,15 +120,47 @@ class CabinAndStreamTest {
         }
         fun create(n: Int) = StrokeMeshBuilder(n).also { write(it, n); it.streamVertices() }
         val full = create(10)
-        val small = create(4)
-        for (n in listOf(10, 4, 1, 5, 0, 10)) {
+        val sizes = listOf(4, 6, 8)
+        val smaller = sizes.map(::create).toTypedArray()
+        for (n in listOf(10, 4, 1, 5, 6, 8, 9, 7, 5, 0, 10)) {
             write(full, n)
-            val b = full.finishQuads(small)
-            assertSame(if (n <= 4) small else full, b)
+            val b = full.finishQuads(smaller)
+            assertEquals(sizes.firstOrNull { n <= it } ?: 10, b.vertexCount / 4)
             val expected = StrokeMeshBuilder(n).also { write(it, n) }.packedVertices()
             val packed = b.packedVertices()
             for (i in 0 until b.vertexCount * 12) assertEquals(if (i < n * 48) expected[i] else 0f, packed[i], .00001f)
         }
+    }
+
+    @Test fun tieredRayUploadsKeepEveryVisibleVertexAndTheSameTriangleOrder() {
+        val seeds = AuroraSceneBuilder.buildRaySeeds()
+        fun pool(n: Int) = StrokeMeshBuilder(n).apply {
+            repeat(n) { addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 0,
+                Rgb(0f, 0f, 0f), Rgb(0f, 0f, 0f)) }
+            streamVertices()
+        }
+        val full = pool(seeds.size)
+        val smaller = arrayOf(pool(384), pool(768), pool(1056))
+        val reference = pool(seeds.size)
+        val sizes = mutableSetOf<Int>()
+        for (offset in listOf(Vec3(1.45f, 1.62f, -.35f), Vec3(-.25f, 1.345f, -1.29f), Vec3.ZERO)) {
+            val eye = snow.cabin + offset
+            val sight = if (offset == Vec3.ZERO) null else CabinSight.inside(snow.cabin, eye, eye)
+            for (t in listOf(0f, 11f, 60f, 130f)) for (force in listOf(0f, .71f, 1f)) {
+                for (b in listOf(reference, full)) {
+                    AuroraSceneBuilder.updateAuroraRays(b, seeds, t, 1.2f,
+                        brushDirection = -1f, brushPressure = force, sight = sight)
+                }
+                val visible = full.vertexCount
+                reference.finishQuads(emptyArray())
+                val dst = full.finishQuads(smaller)
+                sizes += dst.vertexCount / 4
+                assertTrue(dst.vertexCount >= visible)
+                assertArrayEquals(reference.packedVertices().copyOf(dst.vertexCount * 12), dst.packedVertices(), 0f)
+                assertArrayEquals(reference.indices.copyOf(dst.indexCount), dst.indices.copyOf(dst.indexCount))
+            }
+        }
+        assertEquals(setOf(384, 768, 1056, 1450), sizes)
     }
 
     // Independent ray/plane intersection oracle. Sample both eyes plus a small

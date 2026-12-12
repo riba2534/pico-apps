@@ -39,6 +39,7 @@ import com.riba2534.oilpaint3d.interaction.HandSide
 import com.riba2534.oilpaint3d.interaction.HapticCommand
 import com.riba2534.oilpaint3d.interaction.InteractionCoordinator
 import com.riba2534.oilpaint3d.interaction.StagePanelPose
+import com.riba2534.oilpaint3d.interaction.StudioPanel
 import com.riba2534.oilpaint3d.interaction.TurnMode
 import com.riba2534.oilpaint3d.interaction.WandVisualMode
 import com.riba2534.oilpaint3d.oil.*
@@ -72,7 +73,7 @@ class StudioHudState {
     var loading by mutableStateOf(true)
     var loadingProgress by mutableFloatStateOf(0.02f)
     var loadingStage by mutableStateOf("Mixing paint · 正在研磨油画颜料")
-    var panelExpanded by mutableStateOf(true)
+    internal var panel by mutableStateOf(StudioPanel())
     var stepBackDistance by mutableFloatStateOf(WandererLocomotion.DEFAULT_STEP_BACK)
     var isFirstPerson by mutableStateOf(false)
     var activeViewpointId by mutableStateOf("ridge")
@@ -84,7 +85,6 @@ class StudioHudState {
     var wandMode by mutableStateOf(WandVisualMode.IDLE)
     var activeBrushStrokes by mutableIntStateOf(0)
     var studying by mutableStateOf(false)
-    var paused by mutableStateOf(false)
     var task by mutableStateOf(StudyStep.GOLD)
     var goal by mutableStateOf("")
     var progress by mutableStateOf("")
@@ -284,7 +284,8 @@ object OilPaintApp {
 
     @Volatile private var activeSceneId: SceneId = SceneId.AURORA
     @Volatile private var isLoadingMirror: Boolean = true
-    @Volatile private var panelExpandedMirror: Boolean = true
+    @Volatile private var panel = hud.panel
+    private val paused get() = panel.paused
     @Volatile private var lifecyclePaused: Boolean = false
     @Volatile private var containerFocused: Boolean = true
     @Volatile private var anyControllerConnectedMirror: Boolean = false
@@ -316,7 +317,6 @@ object OilPaintApp {
     private var appliedAnchor: Vec3? = null
     private var hudSyncTimer = 0f
     private var toastTimer = 0f
-    @Volatile private var paused = false
     private var studio: StudyRenderer? = null
     private val study get() = coordinator.study
     private var save: android.content.SharedPreferences? = null
@@ -324,6 +324,12 @@ object OilPaintApp {
     private var previousTick = 0L
     private var windowStart = 0L
     private val intervals = LongArray(450)
+    private var profileBatches = false
+    private val batchMicros = LongArray(intervals.size)
+    private val batchBytes = LongArray(intervals.size)
+    private var previousBatchUs = 0L
+    private var previousBatchBytes = 0L
+    private var firstBatchFrame = 0
     private var fpsFrames = 0
     private var lastFps = 0f
     private var loadingShown: Boolean? = null
@@ -341,7 +347,7 @@ object OilPaintApp {
     // --------------------------------------------------------- SDK Tracking Callbacks
 
     fun onControllerAction(action: ControllerActionData) {
-        if (isSimulationPaused || isLoadingMirror) return
+        if (isSimulationPaused || isLoadingMirror || paused) return
         actionInbox.offer(action, java.lang.System.nanoTime())
     }
 
@@ -381,11 +387,12 @@ object OilPaintApp {
         scope.cancel()
         scope = newScope()
         sceneContainer = container
+        profileBatches = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         save = context.getSharedPreferences("studio", android.content.Context.MODE_PRIVATE)
         coordinator.study = FireStudy.restore(save?.getString("gold", null))
         saved = study.savedRevision
         hud.studying = false
-        hud.paused = false
+        hud.panel = panel
         Log.i("OilQuest", "restore step=${study.step} lines=${study.lines.size} caught=${study.caught}")
         setLoading(true, 0.02f, "Mixing paint · 研磨超清厚涂笔触")
         val shared = sharedMaterials ?: SceneHost.createSharedMaterials(context.assets) { p, msg ->
@@ -413,6 +420,7 @@ object OilPaintApp {
 
     fun onLifecyclePause() {
         lifecyclePaused = true
+        invalidatePanelButtons()
         actionInbox.clear()
         audio?.pauseAll()
         pendingActions.add { coordinator.onPauseOrUnfocus() }
@@ -421,7 +429,7 @@ object OilPaintApp {
     fun onLifecycleResume() {
         lifecyclePaused = false
         ensureProvidersActive()
-        audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror && !paused)
+        if (containerFocused && !paused) audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
         // Warm-resume HMD height can be stale for ~800ms after OS recenter; settle gracefully for 1.1s
         pendingActions.add {
             recenterInternal(settleWarmResume = true)
@@ -431,12 +439,14 @@ object OilPaintApp {
     fun setContainerFocused(focused: Boolean) {
         containerFocused = focused
         if (!focused) {
+            invalidatePanelButtons()
             actionInbox.clear()
             audio?.pauseAll()
             pendingActions.add { coordinator.onPauseOrUnfocus() }
         } else if (!lifecyclePaused) {
             ensureProvidersActive()
-            audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror && !paused)
+            if (!paused) audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
+            pendingActions.add { if (paused) hudYaw = currentLiveHmdYaw() }
         }
     }
 
@@ -469,7 +479,8 @@ object OilPaintApp {
         autumnScene = null
         fxHost = null
         save = null
-        paused = false
+        panel = StudioPanel()
+        hud.panel = panel
         studio = null
         coordinator.canvas = null
         previousTick = 0L
@@ -477,7 +488,6 @@ object OilPaintApp {
 
         activeSceneId = SceneId.AURORA
         isLoadingMirror = true
-        panelExpandedMirror = true
         lifecyclePaused = false
         containerFocused = true
         anyControllerConnectedMirror = false
@@ -550,16 +560,6 @@ object OilPaintApp {
         pendingActions.add {
             if (isLoadingMirror || switching) return@add
             coordinator.panelGuard.onUiButtonClicked()
-            if (action == StudioAction.PAUSE) {
-                paused = !paused
-                actionInbox.clear()
-                coordinator.onPauseOrUnfocus()
-                if (paused) audio?.pauseAll() else if (!isSimulationPaused) audio?.resumeAll(true)
-                val value = paused
-                mainHandler.post { hud.paused = value }
-                previousTick = 0L
-                return@add
-            }
             if (paused) return@add
             when (action) {
                 StudioAction.ENTER -> {
@@ -602,7 +602,6 @@ object OilPaintApp {
                     val views = studyViews(activeSceneId)
                     selectViewpoint(if (coordinator.landmarks.activeViewpointId == "piles") views.first() else views.last(), false)
                 }
-                StudioAction.PAUSE -> Unit
             }
             recordStudy()
             Log.i("OilQuest", "action=$action step=${study.step} lines=${study.lines.size} active=${study.active} aim=${study.steer}")
@@ -821,26 +820,45 @@ object OilPaintApp {
         }
     }
 
-    fun togglePanel(fromUi: Boolean = true) {
-        audio?.play("ui_click", 0.5f)
-        pendingActions.add {
-            if (fromUi) coordinator.panelGuard.onUiButtonClicked()
-            executeTogglePanel()
-        }
+    // Focus callbacks can race the ECS queue. Invalidate the captured buttons
+    // immediately, even if the next tick comes only after focus has returned.
+    @Synchronized private fun invalidatePanelButtons() {
+        panel = panel.interrupted()
+        mainHandler.post { hud.panel = panel }
     }
 
-    private fun executeTogglePanel() {
-        val next = !panelExpandedMirror
-        panelExpandedMirror = next
-        Log.i("OilQuest", "panel=$next")
-        if (next) {
-            // Re-place HUD comfortably in front of the user's CURRENT gaze heading (never behind their back!)
+    internal fun pressPause(shown: StudioPanel) {
+        if (!isSimulationPaused) pendingActions.add { updatePanel { it.pressPause(shown) } }
+    }
+
+    internal fun setPanelExpanded(shown: StudioPanel, expand: Boolean) {
+        if (!isSimulationPaused) pendingActions.add { updatePanel { it.setExpanded(shown, expand) } }
+    }
+
+    @Synchronized private fun updatePanel(change: (StudioPanel) -> StudioPanel) {
+        if (isSimulationPaused || isLoadingMirror || switching) return
+        val old = panel
+        val next = change(old)
+        if (next === old) return
+        panel = next
+        if (next.paused != old.paused) {
+            actionInbox.clear()
+            coordinator.onPauseOrUnfocus()
+            if (next.paused) audio?.pauseAll() else audio?.resumeAll(true)
+            previousTick = 0L
+            Log.i("OilQuest", "paused=${next.paused}")
+        } else {
+            audio?.play("ui_click", 0.5f)
+        }
+        coordinator.panelGuard.onUiButtonClicked()
+        if (next.expanded != old.expanded) Log.i("OilQuest", "panel=${next.expanded}")
+        if (next.expanded) {
             hudYaw = currentLiveHmdYaw()
         } else {
             coordinator.panelGuard.onComposePointerHover(HandSide.LEFT, false)
             coordinator.panelGuard.onComposePointerHover(HandSide.RIGHT, false)
         }
-        mainHandler.post { hud.panelExpanded = next }
+        mainHandler.post { hud.panel = panel }
     }
 
     private fun executeCycleLandmark() {
@@ -925,6 +943,13 @@ object OilPaintApp {
             fpsFrames = 0
             windowStart = tickNanos
         } else {
+            // dt[i] starts at the PREVIOUS tick. Attribute its render work
+            // before advancing dynFrame, including across log window boundaries.
+            if (profileBatches) {
+                if (fpsFrames == 0) firstBatchFrame = dynFrame
+                batchMicros[fpsFrames] = previousBatchUs
+                batchBytes[fpsFrames] = previousBatchBytes
+            }
             intervals[fpsFrames++] = (tickNanos - previousTick) / 1000
         }
         previousTick = tickNanos
@@ -947,6 +972,7 @@ object OilPaintApp {
             isFirstPerson = loco.isFirstPerson,
             panelPose = activePanelPose,
             snapshot = snapshot,
+            water = autumnScene?.terrain,
         ) { input, snap ->
             val oldYaw = loco.cameraYaw
             if (abs(snap) > 1e-5f) {
@@ -969,7 +995,7 @@ object OilPaintApp {
         res.toast?.let { flash(it) }
 
         // Dispatch discrete controller actions
-        if (res.togglePanel) executeTogglePanel()
+        if (res.togglePanel) updatePanel { it.setExpanded(it, !it.expanded) }
         if (res.cycleLandmark) executeCycleLandmark()
         if (res.resetPosition) executeResetPosition()
         if (res.toggleStepBack) {
@@ -1043,6 +1069,8 @@ object OilPaintApp {
         val listenerYaw = wrapAngle(loco.cameraYaw + hmdYawOffset)
         val listenerRight = Quat.fromYaw(listenerYaw).rotate(Vec3.RIGHT)
         dynFrame++
+        val batchStart = if (profileBatches) java.lang.System.nanoTime() else 0L
+        val bytesBefore = RawMeshFactory.dynamicBytes
 
         if (activeScene == SceneId.AURORA) {
             val a = auroraScene ?: return
@@ -1242,6 +1270,11 @@ object OilPaintApp {
             if (changed) host.syncWorldTransform(worldPos, worldRot)
         }
 
+        if (profileBatches) {
+            previousBatchUs = (java.lang.System.nanoTime() - batchStart) / 1000
+            previousBatchBytes = RawMeshFactory.dynamicBytes - bytesBefore
+        }
+
         // Refresh HUD readouts at ~10Hz
         if (toastTimer > 0f) {
             toastTimer -= dt
@@ -1281,6 +1314,10 @@ object OilPaintApp {
         if (window >= 3_000_000_000L || fpsFrames == intervals.size) {
             lastFps = fpsFrames * 1_000_000_000f / window
             val values = intervals.copyOf(fpsFrames)
+            if (profileBatches) {
+                Log.i("OilBatch", "first=$firstBatchFrame renderUs=${batchMicros.copyOf(fpsFrames).joinToString(",")}")
+                Log.i("OilBatch", "first=$firstBatchFrame bytes=${batchBytes.copyOf(fpsFrames).joinToString(",")}")
+            }
             if (activeScene == SceneId.AURORA) auroraScene?.let {
                 Log.i("OilPaintPerf", "visible/uploaded rays=${it.rays.visible}/${it.rays.submitted} " +
                     "snow=${it.snow.visible}/${it.snow.submitted}")
@@ -1298,7 +1335,7 @@ object OilPaintApp {
                     loco.feetPos.y,
                     loco.feetPos.z,
                     loco.stepBackDistance,
-                    panelExpandedMirror,
+                    panel.expanded,
                     res.activeBrushStrokes,
                 ),
             )
@@ -1440,7 +1477,8 @@ object OilPaintApp {
         val hudRight = hudRotBase.rotate(Vec3.RIGHT)
         val headOrigin = if (hasRealHmdPose) latestHmdPos else anchor
 
-        val showMain = !isLoadingMirror && panelExpandedMirror
+        val layout = panel
+        val showMain = layout.showMain(isLoadingMirror)
         controlPanelEntity?.let { p ->
             if (controlShown != showMain) {
                 p.enabled = showMain
@@ -1472,7 +1510,7 @@ object OilPaintApp {
 
         // Tiny reopen pill ONLY when HUD is hidden AND no controller is connected (so hand-only / semantic tests can reopen).
         // With controllers connected, pressing Y gives a 100% pure unobstructed painting view!
-        val showReopen = !isLoadingMirror && !panelExpandedMirror && !anyControllerConnectedMirror
+        val showReopen = layout.showReopen(isLoadingMirror, anyControllerConnectedMirror)
         reopenPanelEntity?.let { p ->
             if (reopenShown != showReopen) {
                 p.enabled = showReopen

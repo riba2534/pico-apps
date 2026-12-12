@@ -1,5 +1,6 @@
 package com.riba2534.oilpaint3d.interaction
 
+import com.riba2534.oilpaint3d.oil.AutumnTerrain
 import com.riba2534.oilpaint3d.oil.MoveInput
 import com.riba2534.oilpaint3d.oil.SceneId
 import com.riba2534.oilpaint3d.oil.Vec3
@@ -80,6 +81,7 @@ class InteractionCoordinator(
         isFirstPerson: Boolean,
         panelPose: StagePanelPose,
         snapshot: DualControllerSnapshot,
+        water: AutumnTerrain? = null,
         move: ((MoveInput, Float) -> FrameSpace)? = null,
     ): InteractionFrameResult {
         val dt = clamp(sanitizeFinite(dtRaw), 0f, 0.05f)
@@ -187,7 +189,7 @@ class InteractionCoordinator(
             val origin = space.eye + rot.rotate(snapshot.rightPose.position - space.head)
             val dir = rot.rotate(snapshot.rightPose.rotation.rotate(Vec3.FORWARD)).normalized()
             val rev = study.savedRevision
-            val owns = study.input(scene, frame, origin, dir, rightAct.triggerValue, valid)
+            val owns = study.input(scene, frame, origin, dir, rightAct.triggerValue, valid, water)
             if (study.savedRevision != rev) {
                 feedback.emitDiscreteHaptic(HandSide.RIGHT, 88, 190, 42)
             } else if (study.wet.isNotEmpty()) {
