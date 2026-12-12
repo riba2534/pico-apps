@@ -20,9 +20,7 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.riba2534.crimsonloong.audio.ScoreAudio
 import com.riba2534.crimsonloong.core.CinemaHapticsEngine
-import com.riba2534.crimsonloong.core.ControllerEdgeLatch
 import com.riba2534.crimsonloong.core.ControllerHandSnapshot
-import com.riba2534.crimsonloong.core.DragonInputProcessor
 import com.riba2534.crimsonloong.core.DragonInteractionOverlay
 import com.riba2534.crimsonloong.core.DragonPearlState
 import com.riba2534.crimsonloong.core.DualControllerSnapshot
@@ -32,7 +30,7 @@ import com.riba2534.crimsonloong.core.HapticFrameOutput
 import com.riba2534.crimsonloong.core.LightningMiracleState
 import com.riba2534.crimsonloong.core.PanelBounds
 import com.riba2534.crimsonloong.core.PanelRayGuard
-import com.riba2534.crimsonloong.core.ProcessedControllerFrame
+import com.riba2534.crimsonloong.core.PlaybackControls
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.RoarMiracleState
 import com.riba2534.crimsonloong.core.StagePose
@@ -91,9 +89,10 @@ object CrimsonApp {
     val ui = CrimsonUiState()
     val cameraRig = VrCameraRig()
 
-    private val edgeLatch = ControllerEdgeLatch()
-    private val inputProcessor = DragonInputProcessor(turnMode = TurnMode.SNAP_30)
-    private val inputFrame = ProcessedControllerFrame()
+    private val controls = PlaybackControls { SystemClock.elapsedRealtime() }
+    private val edgeLatch = controls.edges
+    private val inputProcessor = controls.processor
+    private val inputFrame = controls.frame
     private val roarMiracle = RoarMiracleState()
     private val lightningMiracle = LightningMiracleState()
     private val pearlMiracle = DragonPearlState()
@@ -171,6 +170,7 @@ object CrimsonApp {
 
     /** Snapshot and button transitions are published together. */
     fun onControllerAction(action: ControllerActionData) {
+        if (lifecyclePaused || !stageFocused || suspended) return
         val nowMs = SystemClock.elapsedRealtime()
         val l = action.left
         val r = action.right
@@ -227,18 +227,23 @@ object CrimsonApp {
         pendingActions.add(action)
     }
 
-    fun togglePlay() = enqueueUiAction { doTogglePlay() }
+    private fun enqueuePlaybackAction(action: () -> Unit) = enqueueUiAction {
+        edgeLatch.discardPending()
+        action()
+    }
+
+    fun togglePlay() = enqueuePlaybackAction { doTogglePlay() }
     fun setSpeed(speed: Float) = enqueueUiAction { doSetSpeed(speed) }
     fun toggleMute() = enqueueUiAction { doToggleMute() }
     fun setPanelVisible(visible: Boolean) = enqueueUiAction { doSetPanelVisible(visible) }
     fun togglePanel() = enqueueUiAction { doSetPanelVisible(!panelVisible) }
     fun selectViewpoint(vp: VrViewpoint, snap: Boolean = false) = enqueueUiAction { doSelectViewpoint(vp, snap) }
     fun cycleViewpoint() = enqueueUiAction { doSelectViewpoint(cameraRig.viewpoint.next(), snap = false) }
-    fun jumpChapter(ch: StoryChapter) = enqueueUiAction { doJumpChapter(ch) }
-    fun nextChapter() = enqueueUiAction { doJumpChapter(StoryChapter.activeAt(filmTimeSec).next()) }
+    fun jumpChapter(ch: StoryChapter) = enqueuePlaybackAction { doJumpChapter(ch) }
+    fun nextChapter() = enqueuePlaybackAction { doJumpChapter(StoryChapter.activeAt(filmTimeSec).next()) }
     fun triggerDragonRoar() = enqueueUiAction { uiRoar = !trial.active }
     fun triggerThunder() = enqueueUiAction { uiThunder = !trial.active }
-    fun startTrial() = enqueueUiAction {
+    fun startTrial() = enqueuePlaybackAction {
         if (!trial.active) {
             freeSpeed = playbackSpeed
             freeView = cameraRig.viewpoint
@@ -256,7 +261,7 @@ object CrimsonApp {
         audio?.playGong(stereoPan = 0f, rate = 1f, gain = 0.62f)
         Log.i(TAG_INPUT, "Trial start t=$filmTimeSec best=${trial.best}")
     }
-    fun exitTrial() = enqueueUiAction {
+    fun exitTrial() = enqueuePlaybackAction {
         endTrial()
         playing = true
         mainHandler.post { ui.playing = true }
@@ -318,9 +323,7 @@ object CrimsonApp {
         uiRoar = false
         uiThunder = false
         trial.clearHands()
-        edgeLatch.reset()
-        inputProcessor.resetTransientState(requireRelease = true)
-        inputFrame.reset()
+        controls.resetEffects()
         pearlMiracle.reset()
         roarMiracle.reset()
         lightningMiracle.reset()
@@ -342,7 +345,7 @@ object CrimsonApp {
     }
 
     private fun doTogglePlay() {
-        if (trial.finished && !playing) endTrial()
+        if (trial.exitOnPlayToggle(filmTimeSec, playing)) endTrial()
         if (trial.active) {
             resetEffects()
             collapseTrialPanel = !playing
@@ -534,13 +537,12 @@ object CrimsonApp {
         val ctrlData = controllers?.latestData
         val leftPoseStage = ctrlData?.left?.toStagePoseOrNull()
         val rightPoseStage = ctrlData?.right?.toStagePoseOrNull()
+        val posesTracked = leftPoseStage != null && rightPoseStage != null && liveHmdPose?.isTrackedPose() == true
         updateControllerTelemetry(nowMs, leftPoseStage, rightPoseStage)
 
         // 2) Process dual-controller inputs when Stage is focused & active
         val activeForInput = stageFocused && !lifecyclePaused
         if (activeForInput) {
-            val snapshot = edgeLatch.consumeInto(inputFrame)
-            val latchedBits = inputFrame.buttons
             val composeHover = (panelVisible && controlPanelHovering) || (!panelVisible && miniPanelHovering)
             val uiGraceActive = nowMs < uiClickSuppressUntilMs || composeHover
             val leftUiBlocked = uiGraceActive ||
@@ -548,14 +550,11 @@ object CrimsonApp {
             val rightUiBlocked = uiGraceActive ||
                 PanelRayGuard.isRayTargetingAnyUi(rightPoseStage, controlPanelBounds, miniPanelBounds)
 
-            inputProcessor.process(
-                snapshot = snapshot,
-                latchedBits = latchedBits,
-                nowMs = SystemClock.elapsedRealtime(),
+            controls.read(
                 dt = dt,
                 leftUiBlocked = leftUiBlocked,
                 rightUiBlocked = rightUiBlocked,
-                out = inputFrame,
+                trackingLost = trial.active && !trial.finished && !posesTracked,
             )
 
             // Dispatch discrete button edges
@@ -583,8 +582,7 @@ object CrimsonApp {
             )
 
         } else inputFrame.reset()
-        val tracked = !inputFrame.timedOut && leftPoseStage != null && rightPoseStage != null &&
-            liveHmdPose?.isTrackedPose() == true
+        val tracked = posesTracked && !inputFrame.timedOut
         if (collapseTrialPanel && playing && tracked && !skipAdvance) {
             collapseTrialPanel = false
             doSetPanelVisible(false)
@@ -764,8 +762,8 @@ object CrimsonApp {
         }
 
         // Structured rate-limited CrimsonInput log (every 2s while controllers active)
-        inputLogTimer += dt
-        if (inputLogTimer >= 2.0f) {
+        if (BuildConfig.DEBUG) inputLogTimer += dt
+        if (BuildConfig.DEBUG && inputLogTimer >= 2.0f) {
             inputLogTimer = 0f
             val snap = edgeLatch.latest()
             if (snap != null && (nowMs - snap.timestampMs) <= 2500L) {
@@ -838,11 +836,13 @@ object CrimsonApp {
                 anchorPitchSin = clamp(f.y, -0.25f, 0.35f)
                 anchored = true
                 panelsDirty = true
-                Log.i(
-                    TAG_METRICS,
-                    "Anchored HMD pos=(${"%.2f".format(anchor.x)},${"%.2f".format(anchor.y)},${"%.2f".format(anchor.z)}) " +
-                        "yaw=${"%.2f".format(anchorYaw)} pitchSin=${"%.2f".format(anchorPitchSin)}",
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.i(
+                        TAG_METRICS,
+                        "Anchored HMD pos=(${"%.2f".format(anchor.x)},${"%.2f".format(anchor.y)},${"%.2f".format(anchor.z)}) " +
+                            "yaw=${"%.2f".format(anchorYaw)} pitchSin=${"%.2f".format(anchorPitchSin)}",
+                    )
+                }
                 return
             }
         }

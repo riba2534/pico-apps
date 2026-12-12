@@ -410,7 +410,7 @@ private fun SpatialControlPanel(state: CrimsonUiState) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (state.trialActive) {
-                Text("握右握把托珠 · 右扳机蓄至四成 · 金环亮时松右扳机，同时扣左扳机 · 三拍中两次合璧", color = GoldSoft, fontSize = 12.sp)
+                Text("握右握把托珠 · 右扳机蓄至四成 · 金环亮时松右扣左 · 每次合璧 71–100 分 · 三拍合璧两次", color = GoldSoft, fontSize = 12.sp)
             } else {
                 ActionBtn("双龍御珠", active = true) { CrimsonApp.startTrial() }
                 Text(

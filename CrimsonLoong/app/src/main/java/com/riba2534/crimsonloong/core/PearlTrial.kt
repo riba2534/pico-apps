@@ -42,6 +42,9 @@ class PearlTrial {
     val finished get() = ending != null
     val beat get() = BEATS[round.coerceAtMost(BEATS.lastIndex)]
 
+    // Scoring freezes at the third beat. The ending still owns the camera until STOP.
+    fun exitOnPlayToggle(time: Float, playing: Boolean) = active && !playing && time >= STOP
+
     fun start() {
         reset()
         active = true

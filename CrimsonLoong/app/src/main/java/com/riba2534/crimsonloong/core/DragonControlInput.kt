@@ -73,9 +73,12 @@ class ControllerEdgeLatch {
     @Volatile private var prevRStick = false
     @Volatile private var prevLTrigHigh = false
     @Volatile private var prevRTrigHigh = false
+    private var needBaseline = false
 
     @Synchronized
     fun onSnapshot(snapshot: DualControllerSnapshot) {
+        val last = latestRef.get()
+        val gap = last != null && snapshot.timestampMs - last.timestampMs !in 0..DragonInputProcessor.DISCONNECT_TIMEOUT_MS
         val l = snapshot.left
         val r = snapshot.right
         var bits = 0
@@ -104,7 +107,11 @@ class ControllerEdgeLatch {
         prevRTrigHigh = rTrigNow
 
         latestRef.set(snapshot)
-        if (bits != 0) {
+        if (needBaseline || gap) {
+            // The first sample after a break establishes levels. A held key is not a fresh press.
+            needBaseline = false
+            latchedBits.set(0)
+        } else if (bits != 0) {
             latchedBits.getAndUpdate { cur -> cur or bits }
         }
     }
@@ -120,8 +127,16 @@ class ControllerEdgeLatch {
 
     fun consumeLatchedBits(): Int = latchedBits.getAndSet(0)
 
+    /** A panel action supersedes pending edges, but does not release any physical button. */
+    @Synchronized
+    fun discardPending() {
+        latchedBits.set(0)
+    }
+
+    /** Only for an interruption in the physical input stream. */
     @Synchronized
     fun reset() {
+        needBaseline = true
         latestRef.set(null)
         latchedBits.set(0)
         prevA = false
@@ -134,6 +149,28 @@ class ControllerEdgeLatch {
         prevRTrigHigh = false
     }
 
+}
+
+/** Input ownership across scene updates and playback transitions. */
+internal class PlaybackControls(private val nowMs: () -> Long) {
+    val edges = ControllerEdgeLatch()
+    val processor = DragonInputProcessor()
+    val frame = ProcessedControllerFrame()
+
+    fun resetEffects() {
+        // A callback may already have recorded the next press since consumeInto().
+        processor.resetTransientState(requireRelease = true)
+        frame.reset()
+    }
+
+    fun read(dt: Float, leftUiBlocked: Boolean, rightUiBlocked: Boolean, trackingLost: Boolean) {
+        val snapshot = if (trackingLost) {
+            edges.reset()
+            null
+        } else edges.consumeInto(frame)
+        // Read the clock after the callback snapshot so a concurrent press cannot look future-dated.
+        processor.process(snapshot, frame.buttons, nowMs(), dt, leftUiBlocked, rightUiBlocked, frame)
+    }
 }
 
 /** Pre-allocated mutable output frame from [DragonInputProcessor] (zero per-frame heap churn). */
@@ -322,7 +359,10 @@ class DragonInputProcessor(
         val rTrig = r.pull()
         val rTrigLatched = (latchedBits and ButtonLatchBits.R_TRIGGER) != 0
         val released = rTrig <= TRIGGER_RELEASE_FIRE
-        if (rightUiBlocked || roarCooldown > 0f || !roarArmed) {
+        // A release ends the previous pull. With the pearl a new pull may charge
+        // immediately, but neither a release nor an automatic shot can fire in cooldown.
+        val cooldownBlocks = roarCooldown > 0f && (!pearlEngaged || released)
+        if (rightUiBlocked || cooldownBlocks || !roarArmed) {
             roarCharging = false
             roarChargeValue = 0f
             roarHoldSec = 0f
@@ -346,6 +386,7 @@ class DragonInputProcessor(
                 fireRoar(1.32f, out)
             }
         }
+        if (released) roarArmed = true
         out.roarChargeLevel = if (roarCharging) roarChargeValue else 0f
 
         // ---- 6) Left trigger: Heavenly Thunder / Frost-Fire Resonance (UI-ray isolated + Schmitt hysteresis) ----

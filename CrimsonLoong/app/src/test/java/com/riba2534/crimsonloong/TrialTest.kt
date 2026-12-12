@@ -11,6 +11,64 @@ class TrialTest {
     private val frame = ProcessedControllerFrame()
     private var now = 100L
 
+    @Test fun endingSurvivesPauseAndFocusLossUntilFinalStop() {
+        for (time in listOf(66.7f, 67f, 70f, PearlTrial.STOP)) {
+            for (focusLoss in listOf(false, true)) {
+                val trial = PearlTrial().apply { start() }
+                val camera = VrCameraRig().apply { selectViewpoint(VrViewpoint.DUEL_ARENA, snap = true) }
+                repeat(3) {
+                    val beat = trial.beat
+                    trial.update(beat - .9f, true, 1f, 0f, false, 0f)
+                    assertTrue(trial.update(minOf(time, beat), true, 0f, 1f, true, .2f))
+                }
+                val score = trial.points
+                assertEquals(PearlEnding.HARMONY, trial.ending)
+                if (focusLoss) latch.reset() else assertFalse(trial.exitOnPlayToggle(time, playing = true))
+                trial.clearHands()
+                if (trial.exitOnPlayToggle(time, playing = false)) {
+                    trial.reset()
+                    camera.selectViewpoint(VrViewpoint.LAKESIDE_PAVILION, snap = false)
+                }
+                if (time < PearlTrial.STOP) {
+                    assertTrue("resume at $time, focusLoss=$focusLoss", trial.active)
+                    assertEquals(VrViewpoint.DUEL_ARENA, camera.viewpoint)
+                    assertEquals(PearlEnding.HARMONY, trial.ending)
+                    assertFalse(trial.update(74f, true, 1f, 1f, true, 0f))
+                    assertEquals(score, trial.points)
+                    assertEquals(18f, trial.ascent(PearlTrial.STOP, Vec3.ZERO).y, .001f)
+                    assertTrue(trial.exitOnPlayToggle(PearlTrial.STOP, playing = false))
+                } else {
+                    assertFalse(trial.active)
+                    assertEquals(VrViewpoint.LAKESIDE_PAVILION, camera.viewpoint)
+                    assertEquals(0, trial.points)
+                }
+                trial.start()
+                assertEquals(score, trial.best)
+                assertEquals(0, trial.points)
+                assertEquals(0, trial.round)
+                assertNull(trial.ending)
+                trial.reset()
+                assertFalse(trial.active)
+                assertFalse(trial.exitOnPlayToggle(PearlTrial.STOP, playing = false))
+            }
+        }
+    }
+
+    @Test fun harmonyRangeAndJustOutsideSyncWindow() {
+        fun score(first: Float, second: Float): Int {
+            val trial = PearlTrial().apply { start() }
+            val beat = trial.beat
+            trial.update(beat - .9f, true, 1f, 0f, false, 0f)
+            trial.update(beat + first, true, 0f, 1f, false, 0f)
+            assertTrue(trial.update(beat + second, true, 0f, 0f, true, 0f))
+            return trial.points
+        }
+        assertEquals(71, score(-.649f, -.350f))
+        assertEquals(71, score(.350f, .649f))
+        assertEquals(100, score(0f, 0f))
+        assertEquals(45, score(0f, .301f))
+    }
+
     private fun tick(trigger: Float, grip: Float = 0f, blocked: Boolean = false, age: Long = 0L) {
         now += 25
         latch.onSnapshot(DualControllerSnapshot(
