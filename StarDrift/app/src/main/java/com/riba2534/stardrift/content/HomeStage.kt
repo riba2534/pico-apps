@@ -53,6 +53,7 @@ import com.pico.spatial.ui.foundation.dsl.unregisterSystem
 import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.riba2534.stardrift.Game
 import com.riba2534.stardrift.HudState
+import com.riba2534.stardrift.HudProbe
 import com.riba2534.stardrift.RaceSystem
 import com.riba2534.stardrift.audio.Sfx
 import com.riba2534.stardrift.game.Phase
@@ -172,49 +173,95 @@ private fun HudPanel(h: HudState) {
         Modifier.fillMaxSize().background(panel, RoundedCornerShape(30.dp)).padding(horizontal = 40.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (h.phase == Phase.COUNTDOWN) "起跑  ${h.countdown}" else "${h.speedKmh} km/h",
-                style = PicoTheme.typography.headlineLarge.copy(fontSize = 48.sp, lineHeight = 52.sp), color = if (h.boosting) gold else Color.White)
-            if (h.mode == Mode.PRACTICE) Stat("单人", "首弯练习")
-            else {
-                Stat("圈数", "${h.lap}/${h.totalLaps}")
-                Stat("名次", "${h.place}/4")
-            }
-            Stat("用时", Game.formatTime(h.raceTime))
-            Stat("最快圈", if (h.bestLap > 0f) Game.formatTime(h.bestLap) else "--")
+        // The Debug comparison inlines these same four rows into the original restart scope.
+        if (HudProbe.original) {
+            TimingContent(h, h)
+            GaugeContent(h, h)
+            ControlContent(h, h)
+            MessageContent(h)
+        } else {
+            val labels = HudProbe.text(h)
+            TimingRow(h, labels)
+            GaugeRow(h, labels)
+            ControlRow(h, labels)
+            MessageRow(labels)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Label("氮气")
-            repeat(2) { Pill(it < h.nitroCount, ice, 40) }
-            Meter(h.nitroGauge, ice, 94)
-            Label("集气")
-            repeat(3) { i ->
-                val start = listOf(0f, 0.7f, 1.6f)[i]
-                val end = listOf(0.7f, 1.6f, 2.6f)[i]
-                Meter((h.chargeProgress * 2.6f - start) / (end - start), bars[i], 84)
-            }
-            Label(if (h.mode == Mode.DEMO) "模拟驾驶" else if (h.wheelMode) "方向盘" else "摇杆")
-            Label(when (h.view) {
-                ViewMode.CHASE -> "追尾"
-                ViewMode.COCKPIT -> "座舱"
-                ViewMode.OVERVIEW -> "沙盘"
-            })
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Label("转向")
-            Box(Modifier.width(108.dp), contentAlignment = Alignment.CenterEnd) {
-                Meter(-h.steerInput, ice, 108, reversed = true)
-            }
-            Meter(h.steerInput, ice, 108)
-            Label("油门")
-            Meter(h.throttleInput, Color(0xFF95FCA9), 118)
-            Label("握把")
-            Pill(h.driftHeld, gold, 62)
-            if (h.drifting) Label("${h.chargeLevel} 档")
-        }
-        val text = if (h.phase != Phase.COUNTDOWN && h.banner.isNotEmpty()) h.banner else h.tip
-        Text(text.ifEmpty { "左摇杆按下暂停  ·  B 切视角" }, style = PicoTheme.typography.titleLarge.copy(fontSize = 34.sp, lineHeight = 44.sp), color = gold)
     }
+}
+
+@Composable
+private fun TimingRow(h: HudState, labels: HudState) = TimingContent(h, labels)
+
+@Composable
+private fun GaugeRow(h: HudState, labels: HudState) = GaugeContent(h, labels)
+
+@Composable
+private fun ControlRow(h: HudState, labels: HudState) = ControlContent(h, labels)
+
+@Composable
+private fun MessageRow(h: HudState) = MessageContent(h)
+
+// Inline keeps the original comparison in the parent scope without another restart group.
+@Composable
+@Suppress("NOTHING_TO_INLINE")
+private inline fun TimingContent(h: HudState, labels: HudState) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(if (labels.phase == Phase.COUNTDOWN) "起跑  ${labels.countdown}" else "${labels.speedKmh} km/h",
+            style = PicoTheme.typography.headlineLarge.copy(fontSize = 48.sp, lineHeight = 52.sp), color = if (h.boosting) gold else Color.White)
+        if (labels.mode == Mode.PRACTICE) Stat("单人", "首弯练习")
+        else {
+            Stat("圈数", "${labels.lap}/${labels.totalLaps}")
+            Stat("名次", "${labels.place}/4")
+        }
+        Stat("用时", Game.formatTime(labels.raceTime))
+        Stat("最快圈", if (labels.bestLap > 0f) Game.formatTime(labels.bestLap) else "--")
+    }
+}
+
+@Composable
+@Suppress("NOTHING_TO_INLINE")
+private inline fun GaugeContent(h: HudState, labels: HudState) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label("氮气")
+        repeat(2) { Pill(it < h.nitroCount, ice, 40) }
+        Meter(h.nitroGauge, ice, 94)
+        Label("集气")
+        repeat(3) { i ->
+            val start = listOf(0f, 0.7f, 1.6f)[i]
+            val end = listOf(0.7f, 1.6f, 2.6f)[i]
+            Meter((h.chargeProgress * 2.6f - start) / (end - start), bars[i], 84)
+        }
+        Label(if (labels.mode == Mode.DEMO) "模拟驾驶" else if (labels.wheelMode) "方向盘" else "摇杆")
+        Label(when (labels.view) {
+            ViewMode.CHASE -> "追尾"
+            ViewMode.COCKPIT -> "座舱"
+            ViewMode.OVERVIEW -> "沙盘"
+        })
+    }
+}
+
+@Composable
+@Suppress("NOTHING_TO_INLINE")
+private inline fun ControlContent(h: HudState, labels: HudState) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label("转向")
+        Box(Modifier.width(108.dp), contentAlignment = Alignment.CenterEnd) {
+            Meter(-h.steerInput, ice, 108, reversed = true)
+        }
+        Meter(h.steerInput, ice, 108)
+        Label("油门")
+        Meter(h.throttleInput, Color(0xFF95FCA9), 118)
+        Label("握把")
+        Pill(h.driftHeld, gold, 62)
+        if (labels.drifting) Label("${labels.chargeLevel} 档")
+    }
+}
+
+@Composable
+@Suppress("NOTHING_TO_INLINE")
+private inline fun MessageContent(h: HudState) {
+    val text = if (h.phase != Phase.COUNTDOWN && h.banner.isNotEmpty()) h.banner else h.tip
+    Text(text.ifEmpty { "左摇杆按下暂停  ·  B 切视角" }, style = PicoTheme.typography.titleLarge.copy(fontSize = 34.sp, lineHeight = 44.sp), color = gold)
 }
 
 /** Verify the widest combinations on the headset using its actual fonts and attachment density. */

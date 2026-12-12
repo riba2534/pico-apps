@@ -238,6 +238,17 @@ class Kart(val id: Int, val isPlayer: Boolean, val colorIndex: Int) {
 
     fun speedLimit() = MAX_SPEED + boostExtra + if (nitroTime > 0f) NITRO_EXTRA else 0f
 
+    /** Losing control cannot count as a grip release. Keep already earned boosts and nitro. */
+    internal fun cancelDrift() {
+        if (!drifting) return
+        drifting = false
+        driftBlocked = true
+        driftDir = 0f
+        driftTime = 0f
+        chargeLevel = 0
+        hop = 0f
+    }
+
     private fun endDrift(events: MutableList<GameEvent>, giveBoost: Boolean) {
         drifting = false
         events += GameEvent.DriftEnd(id)

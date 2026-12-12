@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System
 import com.pico.spatial.core.math.Color4
@@ -225,6 +226,7 @@ object Game {
     }
 
     fun focus(resume: Boolean = resumed, focus: Boolean = focused) {
+        if (resume == resumed && focus == focused) return
         resumed = resume
         focused = focus
         previousNanos = 0
@@ -285,6 +287,7 @@ object Game {
         val elapsed = if (previousNanos == 0L) 0L else now - previousNanos
         previousNanos = now
         val dt = elapsed / 1e9f
+        if (HudProbe.ENABLED) HudProbe.begin()
         if (!anchored) tryAnchor()
         val di = readInput(dt)
         val wasPaused = race.paused
@@ -309,6 +312,7 @@ object Game {
         updateEffects(sc, frameTime)
         audioTimer -= dt
         if (!race.paused && audioTimer <= 0f) {
+            if (HudProbe.ENABLED) HudProbe.hit(2)
             updateAudio(race.driving)
             audioTimer = 1f / 30f
         }
@@ -318,6 +322,7 @@ object Game {
 
     /** Raw monotonic ECS update intervals, never clamped or presented as display submissions. */
     private fun telemetry(elapsed: Long, dt: Float) {
+        if (HudProbe.ENABLED) HudProbe.record(samples)
         intervals[samples++] = elapsed
         frameIndex++
         logTimer -= dt
@@ -332,7 +337,8 @@ object Game {
             .append(" steer=").append(race.driving.steer).append(" drift=").append(k.drifting)
             .append(" charge=").append(k.chargeLevel).append(" firstTurbo=").append(race.firstTurbo)
             .append(" walls=").append(k.wallContacts).append(" order=").append(race.finishOrder)
-            .append(" ns=")
+        if (HudProbe.ENABLED) HudProbe.appendTo(row, samples)
+        row.append(" ns=")
         for (i in 0 until samples) row.append(intervals[i]).append(',')
         android.util.Log.i("StarDriftInput", row.toString())
         samples = 0
@@ -593,6 +599,7 @@ object Game {
         padPulse += dt
         padPulseTimer -= dt
         if (padPulseTimer <= 0f) {
+            if (HudProbe.ENABLED) HudProbe.hit(4)
             padPulseTimer = 1f / 15f
             val k = 0.55f + 0.45f * (0.5f + 0.5f * sin(padPulse * 7f))
             sc.padMaterial.setBaseColor(Color4(2f * k, 2f * k, 2f * k, 1f))
@@ -681,6 +688,12 @@ object Game {
         hudTimer -= dt
         if (hudTimer > 0f && hud.paused == race.paused && hud.phase == race.phase) return
         hudTimer = 1f / 12f
+        if (HudProbe.ENABLED) HudProbe.hit(1)
+        // Each row observes only its own fields. Publish every row in the same Compose snapshot.
+        Snapshot.withMutableSnapshot { publishHud(input) }
+    }
+
+    private fun publishHud(input: DriveInput) {
         val pk = race.player
         hud.phase = race.phase
         hud.countdown = kotlin.math.ceil(race.countdown).toInt()
@@ -702,14 +715,10 @@ object Game {
         hud.view = camera.mode
         hud.record = race.record?.seconds ?: 0f
         hud.firstTurbo = race.firstTurbo
-        hud.steerInput = inputSteer
-        hud.throttleInput = inputThrottle
-        hud.driftHeld = inputDrift
-        if (race.mode == Mode.DEMO) {
-            hud.steerInput = race.driving.steer
-            hud.throttleInput = race.driving.throttle
-            hud.driftHeld = race.driving.drift
-        }
+        val demo = race.mode == Mode.DEMO
+        hud.steerInput = if (demo) race.driving.steer else inputSteer
+        hud.throttleInput = if (demo) race.driving.throttle else inputThrottle
+        hud.driftHeld = if (demo) race.driving.drift else inputDrift
         hud.tip = race.sectorNotice.ifEmpty { race.hint(input) }
         if (race.phase == Phase.FINISHED) {
             hud.sectors = race.lastSectors.joinToString("  /  ") { "%.2f".format(it) }

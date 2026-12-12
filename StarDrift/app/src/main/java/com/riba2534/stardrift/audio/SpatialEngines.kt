@@ -9,6 +9,7 @@ import com.pico.spatial.core.ecs.audio.Directivity
 import com.pico.spatial.core.ecs.audio.DistanceAttenuationMode
 import com.pico.spatial.core.ecs.resource.AudioResource
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.stardrift.HudProbe
 import com.riba2534.stardrift.game.Kart
 import com.riba2534.stardrift.render.SceneRefs
 import com.riba2534.stardrift.render.transform
@@ -33,10 +34,12 @@ class SpatialEngines private constructor(private val engine: AudioResource) {
         val gain = if (i == 0) 0.35f else 0.34f / (1f + distance * 0.16f)
         if (abs(rate - speed[i]) > 0.035f) {
             voice.setPlaybackSpeed(rate)
+            if (HudProbe.ENABLED) HudProbe.hit(8)
             speed[i] = rate
         }
         if (abs(gain - volume[i]) > 0.01f) {
             voice.setVolume(gain)
+            if (HudProbe.ENABLED) HudProbe.hit(16)
             volume[i] = gain
         }
         if (!playing[i]) {

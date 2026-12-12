@@ -97,6 +97,7 @@ class Race(val track: Track = Track(), val totalLaps: Int = 3) {
 
     fun pause(on: Boolean) {
         if (phase != Phase.COUNTDOWN && phase != Phase.RACING) return
+        if (on && mode != Mode.DEMO) player.cancelDrift()
         paused = on
         events.clear()
         pendingNitro = false
