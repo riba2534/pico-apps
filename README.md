@@ -52,7 +52,7 @@
 
 | 图标 | 应用与包名 | 从哪里开始 | 版本与分发文件 |
 | :---: | --- | --- | --- |
-| <img src="TidePong/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="TidePong" /> | **[TidePong 潮汐乒乓](TidePong/README.md)**<br />`com.riba2534.tidepong` | 先选持拍手，校准后按 A 或 X 开局。坐着玩可选「坐姿辅助」。用「面板辅助」时，每拍点「左路」「中路」或「右路」，另有「暂停」。 | [TidePong-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/TidePong-v2.2.0-release.apk) |
+| <img src="TidePong/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="TidePong" /> | **[TidePong 潮汐乒乓](TidePong/README.md)**<br />`com.riba2534.tidepong` | 初次进入按 A 或 X 翻完教学或点「跳过」，在球馆页选好持拍手、校准拍面，再按 A 或 X 开局。坐着玩可选「坐姿辅助」。用「面板辅助」时，每拍点「左路」「中路」或「右路」，另有「暂停」。 | [TidePong-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/TidePong-v2.2.0-release.apk) |
 | <img src="LanternLanes/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="LanternLanes" /> | **[LanternLanes 流光保龄球](LanternLanes/README.md)**<br />`com.riba2534.lanternlanes` | 原地按住侧握把取球，前摆时松开握把键。坐着玩可选「坐姿短摆」，也可在操作台点「辅助发球」。 | [LanternLanes-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/LanternLanes-v2.2.0-release.apk) |
 | <img src="PulseFoundry/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="PulseFoundry" /> | **[PulseFoundry 星港鼓房](PulseFoundry/README.md)**<br />`com.riba2534.pulsefoundry` | 坐稳后进「调鼓与校准」调好鼓位。先试「自由演奏」，再选「跟练」。跟着彩圈抬腕落槌，无需扣扳机。 | [PulseFoundry-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/PulseFoundry-v2.2.0-release.apk) |
 | <img src="ClockworkIsles/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="ClockworkIsles" /> | **[ClockworkIsles 榫间奇境](ClockworkIsles/README.md)**<br />`com.riba2534.clockworkisles` | 坐在工作台前点「教学」。按住扳机抓取底座，对准榫口后松开。按 B 或 Y 看提示，也可用「辅助」选件、转向和试装。 | [ClockworkIsles-v2.2.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.2.0/ClockworkIsles-v2.2.0-release.apk) |
@@ -72,7 +72,7 @@
 <table>
   <tr>
     <td align="center"><img src="assets/screenshots/tide-pong/serve.png" alt="桌边的红拍、橙球和对台目标圈" width="420" /><br /><a href="TidePong/README.md#实机画面">潮汐乒乓</a> · 桌边的红拍、橙球和对台目标圈（调试发球机位）</td>
-    <td align="center"><img src="assets/screenshots/lantern-lanes/release.png" alt="面板辅助发球" width="420" /><br /><a href="LanternLanes/README.md#实机画面">流光保龄球</a> · 面板辅助发球（辅助演示）</td>
+    <td align="center"><img src="assets/screenshots/lantern-lanes/release.png" alt="出手后的蓝球和右侧回球架" width="420" /><br /><a href="LanternLanes/README.md#实机画面">流光保龄球</a> · 出手后的蓝球和右侧回球架（固定机位模拟摆臂回放）</td>
   </tr>
   <tr>
     <td align="center"><img src="assets/screenshots/pulse-foundry/kit.png" alt="跑道旁的鼓房与整套鼓架" width="420" /><br /><a href="PulseFoundry/README.md#实机画面">星港鼓房</a> · 跑道旁的鼓房与整套鼓架（调试外部机位，辅助演奏）</td>
@@ -100,7 +100,7 @@
 
 在同一台静置、无人佩戴的 PICO Space Pro 上，使用开发版单独计时，期间不截图。每秒更新次数为应用更新回调的完整间隔数除以总秒数，P95 为间隔的第 95 百分位。雾港的夜市和天桥分别启动应用，各测 30 秒。
 
-2.2.0 开发版另测了四款游戏的更新回调。潮汐乒乓三段演示分别为每秒 89.58、87.66、88.69 次，流光保龄球为 88.88 次，星港鼓房演奏时为 89.60 次，榫间奇境交互时约为 86.1 次。
+2.2.0 开发版另测了四款游戏的更新回调。潮汐乒乓三段演示分别为每秒 89.58、87.66、88.69 次，流光保龄球为 88.88 次，榫间奇境交互时约为 86.1 次。星港鼓房演奏段剔除首批后每秒更新约 89.60 次，2,693 个间隔中有 96 个超过 22.22 毫秒。
 
 各场景负载不同，不能据此排名或推算提交帧率、双眼显示效果或发行包性能。计时未覆盖真人佩戴、实体手柄操作、眩晕或听感。
 

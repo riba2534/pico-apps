@@ -45,7 +45,7 @@
 
 ## 实机画面
 
-以下为 PICO Space Pro 静置、无人佩戴时的 2.2.0 开发版截屏。操作台、辅助发球和球瓶碰撞分别取景。
+以下为 PICO Space Pro 静置、无人佩戴时的 2.2.0 开发版截屏。操作台、出手和球瓶碰撞分别取景。
 
 <p align="center">
   <img src="../assets/screenshots/lantern-lanes/controls.png" alt="左侧操作台显示十格赛第一格、出手提示和模式按钮" width="820" /><br />
@@ -54,7 +54,7 @@
 
 <table>
   <tr>
-    <td align="center"><img src="../assets/screenshots/lantern-lanes/release.png" alt="蓝色球从球架旁送向中间球道" width="420" /><br />面板辅助发球 · 辅助演示</td>
+    <td align="center"><img src="../assets/screenshots/lantern-lanes/release.png" alt="出手后的蓝球和右侧回球架" width="420" /><br />出手后的蓝球和右侧回球架 · 固定机位模拟摆臂回放</td>
     <td align="center"><img src="../assets/screenshots/lantern-lanes/chain.png" alt="蓝球碰到中间球道的白色球瓶，部分球瓶正在倾倒" width="420" /><br />球瓶连倒瞬间 · 固定机位分段回放</td>
   </tr>
 </table>
