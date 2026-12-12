@@ -16,9 +16,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.platform.LengthUnit
+import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.riba2534.skycoaster.model.SeatReference
 import com.riba2534.skycoaster.render.place
-import kotlin.math.abs
 
 /** A cold launch without the explicit debug extra always uses native text. */
 internal class MeterTrial {
@@ -27,13 +28,14 @@ internal class MeterTrial {
     private var mesh: MotionMesh?=null
     private var active by mutableStateOf(false)
     private var display by mutableStateOf(false)
-    @Volatile private var layout: CaptionSlot?=null
+    @Volatile private var layout: CaptionLayout?=null
     private var placed: SeatReference?=null
-    private var physicalWidth=0f
-    private var waiting=0
+    private val scale=MeterScale()
+    private var attachment: Entity?=null
     private var reason="none"
-    private var usedLayout: CaptionSlot?=null
-    val moved get()=active && display && layout!=usedLayout
+    private var usedLayout: CaptionLayout?=null
+    private var slot: CaptionSlot?=null
+    val moved get()=active && display && layout!==usedLayout
 
     @Composable
     fun MeterTrace(e: Engine) {
@@ -63,6 +65,7 @@ internal class MeterTrial {
         if(!active) { native(); return }
         val style=PicoTheme.typography.titleMedium
         val density=LocalDensity.current
+        val converter=LocalPhysicalLengthConverter.current
         val measure=rememberTextMeasurer()
         val reserve=remember(style,density,measure) { measure.measure("88 km/h   ·   88 m",style) }
         val em=with(density) { if(style.fontSize.isSp) style.fontSize.toPx() else 0f }
@@ -70,10 +73,10 @@ internal class MeterTrial {
         Box(space.onGloballyPositioned { child ->
             val root=child.findRootCoordinates().size
             val corner=child.positionInRoot()
-            val w=root.width.toFloat()
-            // Store all four lengths in units of panel width until the ECS update.
-            layout=CaptionSlot((corner.x+(child.size.width-w)*.5f)/w,
-                ((root.height-child.size.height)*.5f-corner.y)/w,child.size.width/w,em/w)
+            layout=CaptionLayout(root.width,root.height,corner.x+(child.size.width-root.width)*.5f,
+                (root.height-child.size.height)*.5f-corner.y,child.size.width,em) { pixels ->
+                with(converter) { dpToLength(pixels.toDp(),LengthUnit.Meters) }
+            }
         },contentAlignment=Alignment.Center) {
             if(display) {
                 // The semantics owner observes the reading directly. No stale template
@@ -89,35 +92,32 @@ internal class MeterTrial {
     fun sync(strip: Entity?,seat: SeatReference,panel: Panel,moving: Boolean) {
         val gauge=mesh ?: return
         if(!active) return
+        attachment=strip
         val stream=gauge.stream
         try {
-            if(!moving) {
+            val bounds=layout
+            if(moving && strip==null) { fallback("attachment"); return }
+            if(moving && (bounds!==usedLayout || slot==null)) {
+                slot=try { scale.resolve(bounds) } catch(_: Exception) { fallback("converter"); return }
+                usedLayout=bounds
+            }
+            val current=slot
+            if(!moving || current==null) {
                 if(display) {
                     gauge.entity.enabled=false
                     display=false
                     stream.clear(gauge::upload)
                 }
-                return
-            }
-            val bounds=layout
-            if(physicalWidth==0f && strip!=null) {
-                val box=strip.getVisualBounds(strip,false,false)
-                val size=box.size
-                if(size.x in .32f..1.48f && abs(size.y/size.x-122f/1114f)<.006f &&
-                    abs(box.center.x)<.004f && abs(box.center.y)<.004f) physicalWidth=size.x
-            }
-            if(bounds==null || physicalWidth==0f) {
-                // Native text stays visible throughout attachment layout.
-                if(++waiting>=10) fallback(if(bounds==null) "layout" else "bounds")
+                // A partial first layout stays native and can settle on later ticks.
+                // Never hide a broken projection or a lost slot once glyphs have been shown.
+                if(moving && (scale.status=="invalid" || stream.writes>0)) fallback(scale.status)
                 return
             }
             if(placed!=seat) {
                 gauge.entity.place(seat.meter,seat.meterRotation)
                 placed=seat
             }
-            val slot=with(bounds) { CaptionSlot(x*physicalWidth,y*physicalWidth,width*physicalWidth,em*physicalWidth) }
-            stream.draw(slot,panel.speed,panel.height,gauge::upload)
-            usedLayout=bounds
+            stream.draw(current,panel.speed,panel.height,gauge::upload)
             if(!display) {
                 gauge.entity.enabled=true
                 display=true
@@ -128,7 +128,16 @@ internal class MeterTrial {
 
     fun report(): String {
         val stream=mesh?.stream
+        val details=if(!requested) "" else {
+            val box=try {
+                attachment?.let {
+                    val b=it.getVisualBounds(it,false,false)
+                    MeterScale.box(b.size.x,b.size.y,b.center.x,b.center.y)
+                } ?: "absent"
+            } catch(_: Exception) { "error" }
+            " ${scale.report()} boxMm=$box"
+        }
         return "dial=${if(requested) "atlas" else "native"} writes=${stream?.writes?:0} " +
-            "clears=${stream?.clears?:0} visible=$display fallback=$reason"
+            "clears=${stream?.clears?:0} visible=$display fallback=$reason$details"
     }
 }

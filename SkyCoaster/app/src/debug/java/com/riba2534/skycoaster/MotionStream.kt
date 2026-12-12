@@ -57,7 +57,8 @@ internal class MotionStream(private val advances: FloatArray) {
         val line="$speed km/h   ·   $height m"
         var span=0f
         for(c in line) span+=advances[GLYPHS.indexOf(c)]*slot.em
-        check(span<=slot.width*1.09f)
+        // Reject a run that cannot fit as a measurement error, before any upload.
+        require(span<=slot.width*1.09f)
         val scale=minOf(1f,slot.width/span)
         var x=slot.x-span*scale*.5f
         val half=.5f*CELL/FONT*slot.em
