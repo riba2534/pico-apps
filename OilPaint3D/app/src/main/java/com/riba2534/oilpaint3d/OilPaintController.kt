@@ -263,7 +263,7 @@ object OilPaintApp {
     val hud = StudioHudState()
     private val actionInbox = ControllerActionInbox()
     private val coordinator = InteractionCoordinator(
-        telemetry = DiagnosticTelemetry { tag, msg -> Log.i(tag, msg) },
+        telemetry = if (BuildConfig.DEBUG) DiagnosticTelemetry { tag, msg -> Log.i(tag, msg) } else null,
     )
 
     var controllers: ControllerTrackingProvider? = null
@@ -324,7 +324,6 @@ object OilPaintApp {
     private var previousTick = 0L
     private var windowStart = 0L
     private val intervals = LongArray(450)
-    private var profileBatches = false
     private val batchMicros = LongArray(intervals.size)
     private val batchBytes = LongArray(intervals.size)
     private var previousBatchUs = 0L
@@ -387,7 +386,6 @@ object OilPaintApp {
         scope.cancel()
         scope = newScope()
         sceneContainer = container
-        profileBatches = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         save = context.getSharedPreferences("studio", android.content.Context.MODE_PRIVATE)
         coordinator.study = FireStudy.restore(save?.getString("gold", null))
         saved = study.savedRevision
@@ -513,13 +511,13 @@ object OilPaintApp {
         controllers?.let { c ->
             if (c.state == DataProvider.State.STOPPED || c.state == DataProvider.State.CREATED) {
                 val res = c.start()
-                Log.i(DiagnosticTelemetry.TAG, "controllers.start()=$res state=${c.state} support=${c.supportState}")
+                if (BuildConfig.DEBUG) Log.i(DiagnosticTelemetry.TAG, "controllers.start()=$res state=${c.state} support=${c.supportState}")
             }
         }
         hmd?.let { h ->
             if (h.state == DataProvider.State.STOPPED || h.state == DataProvider.State.CREATED) {
                 val res = h.start()
-                Log.i(DiagnosticTelemetry.TAG, "hmd.start()=$res state=${h.state} support=${h.supportState}")
+                if (BuildConfig.DEBUG) Log.i(DiagnosticTelemetry.TAG, "hmd.start()=$res state=${h.state} support=${h.supportState}")
             }
         }
     }
@@ -604,7 +602,7 @@ object OilPaintApp {
                 }
             }
             recordStudy()
-            Log.i("OilQuest", "action=$action step=${study.step} lines=${study.lines.size} active=${study.active} aim=${study.steer}")
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "action=$action step=${study.step} lines=${study.lines.size} active=${study.active} aim=${study.steer}")
             hudSyncTimer = 0f
         }
     }
@@ -613,7 +611,7 @@ object OilPaintApp {
         if (study.savedRevision == saved) return
         saved = study.savedRevision
         save?.edit()?.putString("gold", study.encode())?.apply()
-        Log.i("OilQuest", "save step=${study.step} lines=${study.lines.size} caught=${study.caught} " +
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "save step=${study.step} lines=${study.lines.size} caught=${study.caught} " +
             "direction=${study.direction} pressure=${study.pressure} undo=${study.undos} attempts=${study.attempts}")
         val won = study.step == StudyStep.COMPLETE
         audio?.play(if (won) "scene_chime" else "aurora_shimmer", .56f, .92f + study.pressure * .26f)
@@ -945,7 +943,7 @@ object OilPaintApp {
         } else {
             // dt[i] starts at the PREVIOUS tick. Attribute its render work
             // before advancing dynFrame, including across log window boundaries.
-            if (profileBatches) {
+            if (BuildConfig.DEBUG) {
                 if (fpsFrames == 0) firstBatchFrame = dynFrame
                 batchMicros[fpsFrames] = previousBatchUs
                 batchBytes[fpsFrames] = previousBatchBytes
@@ -1069,7 +1067,7 @@ object OilPaintApp {
         val listenerYaw = wrapAngle(loco.cameraYaw + hmdYawOffset)
         val listenerRight = Quat.fromYaw(listenerYaw).rotate(Vec3.RIGHT)
         dynFrame++
-        val batchStart = if (profileBatches) java.lang.System.nanoTime() else 0L
+        val batchStart = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
         val bytesBefore = RawMeshFactory.dynamicBytes
 
         if (activeScene == SceneId.AURORA) {
@@ -1270,7 +1268,7 @@ object OilPaintApp {
             if (changed) host.syncWorldTransform(worldPos, worldRot)
         }
 
-        if (profileBatches) {
+        if (BuildConfig.DEBUG) {
             previousBatchUs = (java.lang.System.nanoTime() - batchStart) / 1000
             previousBatchBytes = RawMeshFactory.dynamicBytes - bytesBefore
         }
@@ -1314,7 +1312,7 @@ object OilPaintApp {
         if (window >= 3_000_000_000L || fpsFrames == intervals.size) {
             lastFps = fpsFrames * 1_000_000_000f / window
             val values = intervals.copyOf(fpsFrames)
-            if (profileBatches) {
+            if (BuildConfig.DEBUG) {
                 Log.i("OilBatch", "first=$firstBatchFrame renderUs=${batchMicros.copyOf(fpsFrames).joinToString(",")}")
                 Log.i("OilBatch", "first=$firstBatchFrame bytes=${batchBytes.copyOf(fpsFrames).joinToString(",")}")
             }
@@ -1324,7 +1322,7 @@ object OilPaintApp {
             }
             Log.i("OilFrames", "scene=$activeScene pos=${coordinator.landmarks.activeViewpointId} " +
                 "bytes=${RawMeshFactory.dynamicBytes} failed=${RawMeshFactory.failures} dtUs=${values.joinToString(",")}")
-            Log.i(
+            if (BuildConfig.DEBUG) Log.i(
                 "OilPaintPerf",
                 String.format(
                     Locale.US,

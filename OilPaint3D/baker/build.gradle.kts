@@ -8,6 +8,8 @@ configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
         include("oil/**", "interaction/**", "scene/*Builder.kt", "render/BrushAtlas.kt",
             "render/StrokeMeshBuilder.kt", "render/GroundPaint.kt", "render/PaintArchive.kt",
             "Bake.kt")
+        // The host baker only needs the simulation, not Android input diagnostics.
+        exclude("interaction/InteractionCoordinator.kt", "interaction/DiagnosticTelemetry.kt")
     }
 }
 

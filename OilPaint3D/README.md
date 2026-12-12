@@ -97,6 +97,7 @@ nice -n 10 ./gradlew --max-workers=2 --no-daemon :app:testReleaseUnitTest :app:l
 - 雪原在启动时加载，秋林首次进入时加载，同一进程重访复用已挂载的场景。两眼共享网格与细节层次。天空保留动态光丝、星光和流星，静态光幕并入天穹纹理。
 - `OilPaintScene` 记录读取、准备和挂载时间。`OilPaint3D` 的 `cached` 区分首次构建与进程内复用。`OilFrames` 以单调时钟记录更新间隔（微秒）、累计动态顶点写入字节数及失败次数。它衡量应用更新，与头显运行时刷新率、实际提交帧率分开解读。
 - 调试包的 `OilBatch` 与同一窗口的 `OilFrames.dtUs` 按下标对应。`first + i` 是第 i 段间隔起点的动态更新编号，`renderUs` 是该次场景、画室和特效更新的墙钟耗时（微秒），`bytes` 是动态顶点写入量。比较壁炉和画架时保持画作、面板显隐和自由笔数一致。
+- 仅调试包输出 `OilPaintInput` 手柄诊断、漫游坐标、画笔方向与压力及引流方向。正式包保留场景性能统计，应用日志不输出手柄模拟量或追踪位姿。
 - 调试包在 `app/build/outputs/apk/debug/app-debug.apk`，未签名正式包在 `app/build/outputs/apk/release/app-release-unsigned.apk`。由仓库集成流程签名。
 
 ## 代码与素材来源

@@ -1,5 +1,6 @@
 package com.riba2534.oilpaint3d.interaction
 
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.oil.AutumnTerrain
 import com.riba2534.oilpaint3d.oil.MoveInput
 import com.riba2534.oilpaint3d.oil.SceneId
@@ -18,7 +19,7 @@ class InteractionCoordinator(
     val magicSim: SceneMagicSimulation = SceneMagicSimulation(),
     val panelGuard: PanelRayGuard = PanelRayGuard(),
     val landmarks: LandmarkNavigator = LandmarkNavigator(),
-    val telemetry: DiagnosticTelemetry = DiagnosticTelemetry { _, _ -> },
+    private val telemetry: DiagnosticTelemetry? = null,
 ) {
     private val stickProcessor = StickAndTurnProcessor()
     private val buttonMachine = ButtonGestureStateMachine()
@@ -40,7 +41,7 @@ class InteractionCoordinator(
         feedback.reset()
         brushBuffer.clear()
         magicSim.resetForSceneSwitch()
-        telemetry.reset()
+        telemetry?.reset()
         prevAnyConnected = false
     }
 
@@ -269,7 +270,7 @@ class InteractionCoordinator(
             else -> WandVisualMode.IDLE
         }
 
-        telemetry.record(
+        if (BuildConfig.DEBUG) telemetry?.record(
             dtRaw = dt,
             scene = scene,
             turnMode = turnMode,

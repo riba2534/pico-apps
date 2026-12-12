@@ -52,6 +52,7 @@ import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
 import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
 import com.pico.spatial.ui.platform.toHandController
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.OilPaintApp
 import com.riba2534.oilpaint3d.OilPaintSystem
 import com.riba2534.oilpaint3d.StudioHudState
@@ -107,7 +108,7 @@ fun HomeStage() {
         hmd.addListener(hmdListener)
         val hmdStart = hmd.start()
 
-        Log.i(
+        if (BuildConfig.DEBUG) Log.i(
             DiagnosticTelemetry.TAG,
             "Stage providers started: ctrl=$ctrlStart(${controllers.state}/${controllers.supportState}) " +
                 "hmd=$hmdStart(${hmd.state}/${hmd.supportState})",
