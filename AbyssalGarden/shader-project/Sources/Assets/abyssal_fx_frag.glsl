@@ -279,12 +279,12 @@ void fxFrag(
         // Closed shafts draw one wall only. A single spectral approximation
         // accounts for distance and depth instead of three exp/pow pairs.
         float edge = dot(normW, (camW - posW)/d);
-        float fade = ss(0.0,0.20,vcol.a)*ss(1.0,0.28,vcol.a)*ss(2.8,10.5,d)*ss(128.0,46.0,d);
+        float fade = ss(2.8,10.5,d)*ss(128.0,46.0,d);
         float ripple = texture(causTex, causUV(wp)/14.0 + vec2(vcol.b,uTime*0.018)).r;
         float mu = max(dot(rd,SUN_DIR),0.0);
-        float gain = vcol.g * edge*edge * fade * (0.48 + ripple*0.56)
+        float gain = uv1.x * edge*edge * fade * (0.48 + ripple*0.56)
                    * (0.55 + 1.25*mu*mu) * rootRot.z * 1.72;
-        float t = max(0.0, gain * exp2(-0.0095*d + 0.011*wp.y));
+        float t = max(0.0, gain * exp2(-0.0095*d));
         vec3 tint = mix(vec3(0.15,1.36,1.64),vec3(1.10,0.91,1.65),rootPos.w);
         outColor = min(vec3(0.65), tint * t * sqrt(t));
         outAlpha = 1.0;
@@ -303,17 +303,29 @@ void fxFrag(
         outColor = clamp(pow(max(plumeCol * rootRot.z, vec3(0.0)), vec3(1.35)), vec3(0.0), vec3(0.68));
         outAlpha = 1.0;
     } else if (mode < 0.45) {
-        float an = atan(uv0.y, uv0.x + 1e-4);
         float big = ss(0.04, 0.22, vcol.g);
-        float r = length(uv0) / (0.90 + big * 0.05 * sin(an * 3.0 + uTime * 5.0 + vcol.b * 40.0) + big * 0.02 * sin(an * 5.0 - uTime * 7.0));
+        float radius = .90;
+        if (big > 0.0) {
+            float an = atan(uv0.y, uv0.x + 1e-4);
+            radius += big * (0.05*sin(an*3.0+uTime*5.0+vcol.b*40.0)+0.02*sin(an*5.0-uTime*7.0));
+        }
+        float r = length(uv0)/radius;
         float disc = 1.0 - ss(0.90, 1.0, r);
         if (disc < 0.01) { outColor = vec3(0.0); outAlpha = 0.0; return; }
         float rim = ss(0.52, 0.98, r);
         float hl = ss(0.34, 0.0, length(uv0 - vec2(-0.36, 0.42))) + 0.5 * ss(0.22, 0.0, length(uv0 - vec2(0.40, -0.42)));
         float thermal = ss(28.0, 22.0, uv1.x) * ss(2.0, 2.5, vcol.a);
         vec3 E = sunE(wp.y, z);
-        vec3 hi = fogIn(wp, vec3(0.0, 1.0, 0.0), 80.0, z) * 1.5;
-        vec3 lo = fogIn(wp, vec3(0.0, -1.0, 0.0), 80.0, z);
+        // Both poles of the bubble see the same local extinction. Evaluate
+        // their shared depth term once and keep the directional response.
+        vec3 medium = mix(KD,KDF,z);
+        vec3 sigma = sgCol(z);
+        vec3 above = sigma-medium;
+        above = mix(above,vec3(.001),step(abs(above),vec3(.0005)));
+        vec3 below = sigma+medium;
+        vec3 source = mix(WCOL,PCOL,z)*sigma*exp(medium*min(wp.y,0.0));
+        vec3 hi = source * ((1.0-exp(-above*80.0))/above) * 2.7048;
+        vec3 lo = source * ((1.0-exp(-below*80.0))/below) * 1.52;
         vec3 thermalTint = mix(vec3(0.28, 0.96, 1.0), vec3(1.0, 0.76, 0.30), 0.55);
         vec3 c = mix(lo, hi, ss(-0.5, 0.8, uv0.y + rim * 0.4)) * (0.55 + 1.25 * rim) + E * hl * 1.8
                + thermalTint * thermal * (0.55 + 1.15 * rim);

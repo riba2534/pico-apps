@@ -6,6 +6,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+internal val SwimInput.takesOverGlide: Boolean
+    get() = boost || abs(forward) + abs(strafe) + abs(vertical) > .10f
+
 /**
  * Pure-Kotlin underwater 3D swimming physics, boundary clamping (with outward velocity projection),
  * SDF collision sliding, Viewpoint teleportation, Snap/Smooth turning, and automated scenic tour.
@@ -38,6 +41,7 @@ class SwimPhysics(
     var slowSwim = false
     var guidedYaw = false
     private var smoothTurnRate: Float = 0f
+    private var wasGliding = false
     private var tourFirstFrame: Boolean = false
     private var tourPace = 1f
     val tourBlocked: Boolean get() = tourActive && tourPace == 0f
@@ -61,15 +65,15 @@ class SwimPhysics(
         tourActive = false
         tourFirstFrame = false
         position = clampArenaPos(vp.position.safeOr(position))
-        velocity = Vec3.ZERO
+        stopVelocity()
         gardenYaw = wrapAngle(vp.yaw)
         currentViewpointId = vp.id
-        smoothTurnRate = 0f
         lastCollisionStrength = 0f
         tourCancelledByInputThisStep = false
     }
 
     fun stopVelocity() {
+        wasGliding = false
         velocity = Vec3.ZERO
         smoothTurnRate = 0f
     }
@@ -77,8 +81,7 @@ class SwimPhysics(
     fun setTourEnabled(enabled: Boolean, startAt: Float = 0f) {
         tourActive = enabled
         tourPace = 1f
-        velocity = Vec3.ZERO
-        smoothTurnRate = 0f
+        stopVelocity()
         lastCollisionStrength = 0f
         if (enabled) {
             tourTimeSec = startAt.coerceIn(0f, TourSpline.DURATION_SEC)
@@ -163,6 +166,10 @@ class SwimPhysics(
         val maxSpeed = if (slowSwim) lerp(1.25f, 4f, safeBoost) else lerp(BASE_SPEED, BOOST_SPEED, safeBoost)
         val wishDir = fwd3d * safeForward + rightDir * safeStrafe + Vec3.UP * safeVertical
         val wishMag = wishDir.length()
+        // Brake the guide on the frame of a stick takeover. Otherwise a
+        // slow swimmer can travel against the stick during the drag tail.
+        if (wasGliding && assistedVelocity == null && input.takesOverGlide) velocity = Vec3.ZERO
+        wasGliding = assistedVelocity != null
         val targetVel = assistedVelocity ?:
             if (wishMag > 1f) (wishDir / wishMag) * maxSpeed else wishDir * maxSpeed
 

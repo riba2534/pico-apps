@@ -189,8 +189,8 @@ class AbyssalAudioEngine(
                     }
                 }
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Audio loop stopped: ${e.message}")
+        } catch (_: Throwable) {
+            Log.w(TAG, "Audio loop stopped")
         } finally {
             activeTrack = null
             runCatching {

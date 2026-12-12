@@ -758,25 +758,43 @@ void floraFrag(
         spc = vec3(0.22, 0.95, 1.0);
     }
 
-    float ca = sampleCausSimple(causTex, wp, dist, uTime);
+    // Keep near relief, pigments and dew beads. Across the 12–16 m
+    // band the two moving caustic octaves converge to their broader lobe.
+    // Both paths share the light, transmission, hand, sonar and fog terms.
+    float canopy = (ty <= 4 && ty != 2) ? ss(12.0,16.0,dist) : 0.0;
     vec3 V = normalize(camG - wp);
     vec3 L = SUN_DIR;
     float z = violetZone(wp, rootPos.w);
-    vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
-
-    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float ndl = dot(n, L);
-    vec3 alb = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
-             * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
-             * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
-    float ndv = sat(dot(n, V));
-    vec3 ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
-    alb = mix(alb, alb * 0.5 + ir * vec3(0.18, 0.15, 0.34), pr.z * (1.0 - ndv) * 0.85);
-
+    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float tr = (max(-ndl, 0.0) * 0.85 + 0.15) * pr.y;
-    vec3 trc = alb * mix(vec3(1.0), vec3(1.5, 1.4, 0.75), sat(pr.y) * (1.0 - pr.z));
-    vec3 am = (ambLight(wp, n, skyOcc, z) + ambLight(wp, -n, skyOcc, z) * pr.y * 0.55 * vec3(1.1, 1.15, 0.7)
-             + sideLight(wp, n, skyOcc, z) * 0.6) * mix(0.45, 1.0, uv0.y);
+    vec3 scatter = mix(vec3(1.0), vec3(1.5, 1.4, 0.75), pr.y * (1.0 - pr.z));
+    vec3 am = ambLight(wp,n,skyOcc,z);
+    float ca = 0.0;
+    vec3 alb = col * mix(.42,1.0,ss(.0,.22,abs(uv0.x))) * mix(.52,1.14,uv0.y);
+    vec3 ir = vec3(0.0);
+    float ndv = sat(dot(n, V));
+    vec3 broad = am*(1.0+.58*pr.y);
+    if (canopy > 0.0) {
+        float surface = texture(causTex,causUV(wp)/4.1 + uTime*vec2(.032,.021)).r;
+        ca = mix(min(surface*4.0,2.5),.33,ss(35.0,100.0,dist));
+    }
+    if (canopy < 1.0) {
+        ca = mix(sampleCausSimple(causTex,wp,dist,uTime),ca,canopy);
+        vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
+        vec3 relief = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
+              * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
+              * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
+        if (pr.z > 0.0) {
+            ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
+            relief = mix(relief,relief*.5+ir*vec3(.18,.15,.34),pr.z*(1.0-ndv)*.85);
+            ir *= 1.0-canopy;
+        }
+        alb = mix(relief,alb,canopy);
+        am += ambLight(wp,-n,skyOcc,z)*pr.y*.55*vec3(1.1,1.15,.7)+sideLight(wp,n,skyOcc,z)*.6;
+    }
+    am = mix(am,broad,canopy)*mix(.45,1.0,uv0.y);
+    vec3 trc = alb*scatter;
     vec3 c = E * (0.07 + ca * 1.5) * (alb * max(ndl, 0.0) + trc * tr) + alb * am;
     vec3 H = normalize(V + L);
     c += E * (pow(sat(dot(n, H)), 40.0) * (0.45 + ir * pr.z * 2.0) + pow(sat(dot(n, H)), 9.0) * 0.07)
@@ -795,21 +813,21 @@ void floraFrag(
         float web = pow(0.5 + 0.5 * sin(uv0.y * 42.0 + abs(uv0.x) * 14.0), 4.0);
         float pulse = 0.76 + 0.24 * sin(uTime * 1.6 + s1 * 18.0);
         c += spc * (edgeLace * 0.65 + web * 0.38) * (pulse + sonarEx * 1.10) * 0.72;
-    } else {
+    } else if (canopy < 1.0) {
         float hasGlint = step(hs(s1 * 91.7 + s2 * 37.1), pr.x);
         float tw = pow(0.5 + 0.5 * sin(uTime * (0.5 + s2 * 1.4) + s1 * 90.0), 5.0);
         float m = ss(0.2, 0.0, abs(uv0.y - (0.35 + 0.45 * s2))) * (1.0 - uv0.x * uv0.x);
-        c += spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
+        c += (1.0-canopy) * spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
         // Sparkling bioluminescent dewdrop orbs clinging along sunlit kelp frond margins!
         if (ty == 0 || ty == 3 || ty == 4 || ty == 10) {
             float edgeBand = ss(0.66, 0.96, abs(uv0.x)) * ss(0.15, 0.45, uv0.y) * ss(0.98, 0.82, uv0.y);
             float dewBead = pow(0.5 + 0.5 * sin(uv0.y * 26.0 + s2 * 40.0), 10.0) * edgeBand;
             float dewTw = 0.55 + 0.45 * sin(uTime * 2.4 + s1 * 50.0 + uv0.y * 12.0);
-            c += mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
+            c += (1.0-canopy) * mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
         }
-        if (sonarEx > 0.001) {
-            c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
-        }
+    }
+    if (ty != 8 && ty != 9 && sonarEx > 0.001) {
+        c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
     }
 
     c += evalHandAndTorch(wp, n, V, alb, 0.25, pr.w, z, uHandPosL, uHandPosR, uTorchDir, ca);
@@ -1400,12 +1418,12 @@ void fxFrag(
         // Closed shafts draw one wall only. A single spectral approximation
         // accounts for distance and depth instead of three exp/pow pairs.
         float edge = dot(normW, (camW - posW)/d);
-        float fade = ss(0.0,0.20,vcol.a)*ss(1.0,0.28,vcol.a)*ss(2.8,10.5,d)*ss(128.0,46.0,d);
+        float fade = ss(2.8,10.5,d)*ss(128.0,46.0,d);
         float ripple = texture(causTex, causUV(wp)/14.0 + vec2(vcol.b,uTime*0.018)).r;
         float mu = max(dot(rd,SUN_DIR),0.0);
-        float gain = vcol.g * edge*edge * fade * (0.48 + ripple*0.56)
+        float gain = uv1.x * edge*edge * fade * (0.48 + ripple*0.56)
                    * (0.55 + 1.25*mu*mu) * rootRot.z * 1.72;
-        float t = max(0.0, gain * exp2(-0.0095*d + 0.011*wp.y));
+        float t = max(0.0, gain * exp2(-0.0095*d));
         vec3 tint = mix(vec3(0.15,1.36,1.64),vec3(1.10,0.91,1.65),rootPos.w);
         outColor = min(vec3(0.65), tint * t * sqrt(t));
         outAlpha = 1.0;
@@ -1424,17 +1442,29 @@ void fxFrag(
         outColor = clamp(pow(max(plumeCol * rootRot.z, vec3(0.0)), vec3(1.35)), vec3(0.0), vec3(0.68));
         outAlpha = 1.0;
     } else if (mode < 0.45) {
-        float an = atan(uv0.y, uv0.x + 1e-4);
         float big = ss(0.04, 0.22, vcol.g);
-        float r = length(uv0) / (0.90 + big * 0.05 * sin(an * 3.0 + uTime * 5.0 + vcol.b * 40.0) + big * 0.02 * sin(an * 5.0 - uTime * 7.0));
+        float radius = .90;
+        if (big > 0.0) {
+            float an = atan(uv0.y, uv0.x + 1e-4);
+            radius += big * (0.05*sin(an*3.0+uTime*5.0+vcol.b*40.0)+0.02*sin(an*5.0-uTime*7.0));
+        }
+        float r = length(uv0)/radius;
         float disc = 1.0 - ss(0.90, 1.0, r);
         if (disc < 0.01) { outColor = vec3(0.0); outAlpha = 0.0; return; }
         float rim = ss(0.52, 0.98, r);
         float hl = ss(0.34, 0.0, length(uv0 - vec2(-0.36, 0.42))) + 0.5 * ss(0.22, 0.0, length(uv0 - vec2(0.40, -0.42)));
         float thermal = ss(28.0, 22.0, uv1.x) * ss(2.0, 2.5, vcol.a);
         vec3 E = sunE(wp.y, z);
-        vec3 hi = fogIn(wp, vec3(0.0, 1.0, 0.0), 80.0, z) * 1.5;
-        vec3 lo = fogIn(wp, vec3(0.0, -1.0, 0.0), 80.0, z);
+        // Both poles of the bubble see the same local extinction. Evaluate
+        // their shared depth term once and keep the directional response.
+        vec3 medium = mix(KD,KDF,z);
+        vec3 sigma = sgCol(z);
+        vec3 above = sigma-medium;
+        above = mix(above,vec3(.001),step(abs(above),vec3(.0005)));
+        vec3 below = sigma+medium;
+        vec3 source = mix(WCOL,PCOL,z)*sigma*exp(medium*min(wp.y,0.0));
+        vec3 hi = source * ((1.0-exp(-above*80.0))/above) * 2.7048;
+        vec3 lo = source * ((1.0-exp(-below*80.0))/below) * 1.52;
         vec3 thermalTint = mix(vec3(0.28, 0.96, 1.0), vec3(1.0, 0.76, 0.30), 0.55);
         vec3 c = mix(lo, hi, ss(-0.5, 0.8, uv0.y + rim * 0.4)) * (0.55 + 1.25 * rim) + E * hl * 1.8
                + thermalTint * thermal * (0.55 + 1.15 * rim);

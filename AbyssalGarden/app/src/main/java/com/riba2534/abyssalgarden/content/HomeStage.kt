@@ -1,5 +1,6 @@
 package com.riba2534.abyssalgarden.content
 
+import com.riba2534.abyssalgarden.DEBUG_DIAGNOSTICS
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -76,7 +77,7 @@ fun HomeStage() {
         }
         controllers.addControllerActionListener(actionListener)
         val ctrlStart = controllers.start()
-        Log.i(
+        if (DEBUG_DIAGNOSTICS) Log.i(
             INPUT_TAG,
             "ControllerTrackingProvider.start() -> $ctrlStart state=${controllers.state} support=${controllers.supportState}",
         )
@@ -87,7 +88,7 @@ fun HomeStage() {
         }
         hmd.addListener(hmdListener)
         val hmdStart = hmd.start()
-        Log.i(
+        if (DEBUG_DIAGNOSTICS) Log.i(
             INPUT_TAG,
             "HMDTrackingProvider.start() -> $hmdStart state=${hmd.state} support=${hmd.supportState}",
         )
@@ -101,12 +102,12 @@ fun HomeStage() {
         registerSystem<AbyssalSystem>()
 
         // Debug-only broadcast hook so automated device verification can also test interactive flows
-        val isDebuggable = (appCtx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val receiver = if (isDebuggable) {
+        val isDebuggable = DEBUG_DIAGNOSTICS && (appCtx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val receiver: BroadcastReceiver? = if (DEBUG_DIAGNOSTICS && isDebuggable) {
             object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
                     val cmd = intent?.getStringExtra("cmd") ?: return
-                    Log.i("AbyssalGarden", "DebugCmd received: $cmd")
+                    if (DEBUG_DIAGNOSTICS) Log.i("AbyssalGarden", "DebugCmd received: $cmd")
                     when (cmd) {
                         "probe" -> AbyssalController.debugScene(intent.getStringExtra("name").orEmpty())
                         "song" -> AbyssalController.startSong(intent.getBooleanExtra("single", false))
@@ -177,13 +178,13 @@ fun HomeStage() {
                     AbyssalController.controllers?.let { c ->
                         if (c.state == DataProvider.State.STOPPED || c.state == DataProvider.State.CREATED) {
                             val res = c.start()
-                            Log.i(INPUT_TAG, "Resumed ControllerTrackingProvider.start() -> $res")
+                            if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Resumed ControllerTrackingProvider.start() -> $res")
                         }
                     }
                     AbyssalController.hmd?.let { h ->
                         if (h.state == DataProvider.State.STOPPED || h.state == DataProvider.State.CREATED) {
                             val res = h.start()
-                            Log.i(INPUT_TAG, "Resumed HMDTrackingProvider.start() -> $res")
+                            if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Resumed HMDTrackingProvider.start() -> $res")
                         }
                     }
                     AbyssalController.audio?.resume()

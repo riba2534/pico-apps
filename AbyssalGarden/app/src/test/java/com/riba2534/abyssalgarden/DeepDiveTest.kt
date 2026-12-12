@@ -89,6 +89,150 @@ class DeepDiveTest {
         assertFalse(field.clearLine(WhaleSong.hold, WhaleSong.hold + Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3(10f,0f,0f))))
     }
 
+    @Test fun bloomExitNeedsExplicitConsentAndKeepsRealHeadDirection() {
+        for (hz in listOf(30,60,72,90)) {
+            val song = WhaleSong()
+            val swim = SwimPhysics(collisionField = field)
+            val dt = 1f/hz
+            val yaw = swim.gardenYaw
+            val idle = SwimInput()
+            fun go(seconds: Int) {
+                repeat(seconds*hz) {
+                    swim.step(dt, idle, assistedVelocity = song.assistedVelocity(swim.position,idle))
+                    song.step(dt,swim.position)
+                    assertEquals(yaw,swim.gardenYaw,.0001f)
+                }
+            }
+            song.start(false)
+            song.probe(swim.position)
+            go(4)
+            song.toggleFollow()
+            go(6)
+            song.probe(swim.position)
+            go(4)
+            song.toggleFollow()
+            go(29)
+            val p=swim.position
+            assertEquals(REPLY,song.stage)
+            assertEquals(WhaleSong.Cue.AGAIN,song.tap(RIGHT,p))
+            assertTrue(song.description(p, Vec3.FORWARD, Vec3.RIGHT).contains("铜灯"))
+            go(5)
+            song.tap(LEFT,p)
+            song.step(1.111f,p)
+            song.tap(RIGHT,p)
+            song.step(1.377f,p)
+            assertEquals(WhaleSong.Cue.COMPLETE,song.tap(LEFT,p))
+            go(3)
+            assertEquals(p,swim.position)
+            assertFalse(song.following)
+            assertTrue(song.canExit(p))
+            assertTrue(song.description(p,Vec3.FORWARD,Vec3.RIGHT).contains("出舱"))
+            assertTrue(field.clearLine(p,WhaleSong.ship(8.5f)))
+            song.toggleFollow(p)
+            assertNull(song.assistedVelocity(p,SwimInput(strafe=.3f)))
+            assertFalse(song.following)
+            song.toggleFollow(p)
+            go(2)
+            song.suspendMovement()
+            assertTrue(song.canExit(swim.position))
+            song.toggleFollow(swim.position)
+            go(16)
+            assertTrue((swim.position-WhaleSong.overlook).length()<.46f)
+            assertFalse(song.following)
+            assertFalse(song.canExit(swim.position))
+            assertEquals(BLOOM,song.stage)
+            assertEquals(1f,song.signal)
+        }
+    }
+
+    @Test fun pauseSteerAndReplayOnTheWayToOpenWater() {
+        val start = Viewpoints.buildAll(WorldMeta.fromBytes(asset("world_meta"))).first()
+        val school = BinaryMeshLoader.records("fish",asset("fish_schools")).takeLast(2)
+        val view = Vec3(-19f,0f,-17f).normalized()
+        val right = view cross Vec3.UP
+        for (hz in listOf(30,60,72,90)) {
+            val dt = 1f/hz
+            val swim = SwimPhysics(start,field)
+            val song = WhaleSong()
+            var reference: Vec3? = null
+            for (tier in DetailTier.entries) for (interrupted in listOf(false,true)) {
+                var shown = false
+                val fish = ReefCell(school[0],school[1],0,138f,start.position) { _, initial ->
+                    if (initial) shown = true
+                    CellDisplay { shown = it }
+                }
+                swim.jumpToViewpoint(start)
+                swim.slowSwim = interrupted
+                song.start(interrupted)
+                assertEquals(0,song.mistakes)
+                assertNull(song.fix)
+                assertEquals(0f,song.signal)
+                fun run(frames: Int, input: SwimInput = SwimInput()) {
+                    repeat(frames) {
+                        val p = swim.position
+                        swim.step(dt,input,assistedVelocity = song.assistedVelocity(p,input))
+                        song.step(dt,swim.position)
+                        fish.update(swim.position,tier,view)
+                        if (song.stage == BLOOM) {
+                            assertEquals(0f,swim.lastCollisionStrength,.0001f)
+                            assertTrue((p-swim.position).length() <= 4.21f*dt)
+                            assertEquals(start.yaw,swim.gardenYaw,.0001f)
+                        }
+                    }
+                }
+                song.probe(swim.position)
+                run(4*hz)
+                song.toggleFollow()
+                run(6*hz)
+                song.probe(swim.position)
+                run(4*hz)
+                song.toggleFollow()
+                run(29*hz)
+                assertEquals(REPLY,song.stage)
+                song.tap(LEFT,swim.position)
+                run((hz * if (interrupted) 1.34 else .86).toInt())
+                song.tap(if (interrupted) LEFT else RIGHT,swim.position)
+                run((hz * if (interrupted) .86 else 1.34).toInt())
+                assertEquals(WhaleSong.Cue.COMPLETE,song.tap(LEFT,swim.position))
+                song.toggleFollow(swim.position)
+                if (interrupted) {
+                    run(7*hz)
+                    song.suspendMovement()
+                    swim.stopVelocity()
+                    val paused = swim.position
+                    run(hz)
+                    assertEquals(paused,swim.position)
+                    song.toggleFollow(paused)
+                    run(2*hz)
+                    val before = swim.position
+                    run(hz/3,SwimInput(strafe=.36f))
+                    assertFalse(song.following)
+                    run(hz)
+                    assertTrue(((swim.position-before) dot right) > .04f)
+                    assertTrue(song.canExit(swim.position))
+                    song.toggleFollow(swim.position)
+                    assertTrue(song.following)
+                    assertNotEquals(WhaleSong.hold,song.destination)
+                }
+                run(18*hz)
+                assertFalse(song.following)
+                assertFalse(song.canExit(swim.position))
+                assertTrue(shown)
+                val stop = swim.position
+                assertTrue((stop-WhaleSong.overlook).length() < .46f)
+                for (eye in listOf(stop-right*.032f,stop+right*.032f)) {
+                    assertTrue(field.clearLine(eye,eye+view*18f))
+                }
+                if (reference == null) reference = stop
+                assertTrue((stop-reference).length() < .04f)
+                song.leave()
+                swim.stopVelocity()
+                run(2*hz)
+                assertEquals(stop,swim.position)
+            }
+        }
+    }
+
     @Test fun wrongAnswersMissedBeatAndReplayWithOneController() {
         val song = WhaleSong()
         val hold = WhaleSong.hold
@@ -218,7 +362,7 @@ class DeepDiveTest {
         val raw = asset("fish_schools")
         val layouts = BinaryMeshLoader.records("schools",raw)
         val bytes = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        assertEquals(24,layouts.size)
+        assertEquals(26,layouts.size)
         fun seeds(m: com.riba2534.abyssalgarden.render.AbymPayload) = (0 until m.vertexCount).map {
             bytes.getFloat(m.vertexByteOffset + it*m.strideBytes + 28)
         }.toSet()
@@ -230,7 +374,29 @@ class DeepDiveTest {
             assertEquals(ids.size*9*3,far.indexCount)
             count += ids.size
         }
-        assertEquals(1440,count)
+        assertEquals(1488,count)
+        // Match the vertex shader's phase and formation hashes. Unrestricted
+        // random seeds can place neighbours on top of each other.
+        fun hash(seed: Float): Float {
+            val x = kotlin.math.sin(seed*127.1f)*43758.5453f
+            return x-kotlin.math.floor(x)
+        }
+        for (mesh in layouts.takeLast(2)) {
+            assertEquals(48,seeds(mesh).size)
+            val step = mesh.strideBytes * (mesh.vertexCount / 48)
+            repeat(48) { fish ->
+                val p = mesh.vertexByteOffset + fish*step
+                val seed = bytes.getFloat(p+28)
+                assertEquals(.5f,hash(seed),.035f)
+                assertEquals(if (fish%2 == 0) .26f else .74f,hash(seed+.37f),.15f)
+                assertEquals(if (fish/2%2 == 0) .22f else .78f,hash(seed+.71f),.15f)
+                assertEquals((fish+.5f)/48f,bytes.getFloat(p+44),1e-6f)
+                val radius = bytes.getFloat(p+40)
+                // The steepest point of the vertical wave has slope 6.6/(.6*R).
+                assertTrue(6.6f < .6f*radius)
+                assertEquals(1.9f,bytes.getFloat(p+32)*radius,.0001f)
+            }
+        }
     }
 
     @Test fun teleportSpreadsUploadsWithoutDroppingVisibleCells() {
@@ -247,7 +413,8 @@ class DeepDiveTest {
             for ((index, far) in parts.withIndex()) {
                 if (!far.distant) continue
                 val near = parts[index-1]
-                cells += ReefCell(near, far, 2, 1000f, start) { mesh, show ->
+                val limit = if (file.name == "kelp_core.bin") 45f else 33f
+                cells += ReefCell(near, far, 2, 1000f, start, limit) { mesh, show ->
                     assertTrue("Uploaded twice: ${mesh.name}", uploaded.add(mesh.name))
                     if (streaming) assertTrue(mesh.vertexCount <= 4000)
                     val display = CellDisplay { enabled ->
@@ -260,9 +427,9 @@ class DeepDiveTest {
             }
         }
         val visibility = ReefVisibility(cells, start)
-        assertEquals(64, cells.size)
-        assertEquals(22, cells.count { it.deferredTriangles != 0 })
-        assertEquals(87805, cells.sumOf { it.deferredTriangles })
+        assertEquals(101, cells.size)
+        assertEquals(48, cells.count { it.deferredTriangles != 0 })
+        assertEquals(126435 + 48*9, cells.sumOf { it.deferredTriangles })
         val initial = uploaded.size
         streaming = true
         visibility.applyDetailTier(DetailTier.LOW)

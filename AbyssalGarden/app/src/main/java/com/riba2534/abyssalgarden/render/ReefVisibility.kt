@@ -16,6 +16,7 @@ class ReefCell(
     private val tier: Int,
     private val range: Float,
     entryEye: Vec3,
+    private val closeLimit: Float = 33f,
     private val create: (AbymPayload, Boolean) -> CellDisplay,
 ) {
     private val center = Vec3(part.centerX, part.centerY, part.centerZ)
@@ -26,7 +27,11 @@ class ReefCell(
     private var pending: AbymPayload? = null
     val deferredTriangles: Int get() = (pending?.indexCount ?: 0)/3
     private val entryDistanceSq = distanceSq(entryEye)
-    private var close = distant == null || entryDistanceSq <= 33f*33f
+    private val nearSq = closeLimit * closeLimit
+    private val enterSq = (closeLimit-5f)*(closeLimit-5f)
+    private val preloadNearSq = (closeLimit+5f)*(closeLimit+5f)
+    private val preloadFarSq = (closeLimit-10f)*(closeLimit-10f)
+    private var close = distant == null || entryDistanceSq <= nearSq
     private var selection = if (close) 1 else 2
     private var visible = true
     var uploadPriority = 0
@@ -40,7 +45,7 @@ class ReefCell(
         if (other != null) {
             // Large RawMesh creations block the update thread. Only defer
             // small, isolated uploads outside the entry prefetch band.
-            if (other.vertexCount > 4000 || entryDistanceSq in 23f*23f..38f*38f) {
+            if (other.vertexCount > 4000 || entryDistanceSq in preloadFarSq..preloadNearSq) {
                 levels[if (other.distant) 1 else 0] = create(other, false)
             } else {
                 pending = BinaryMeshLoader.compact(other)
@@ -63,15 +68,16 @@ class ReefCell(
         val extent = kotlin.math.abs(forward.x)*half.x + kotlin.math.abs(forward.y)*half.y +
             kotlin.math.abs(forward.z)*half.z
         val depth = (center.x-eye.x)*forward.x + (center.y-eye.y)*forward.y + (center.z-eye.z)*forward.z
-        visible = tier <= detail.index && d2 < limit * limit && depth + extent + 0.18f +
-            kotlin.math.sqrt(d2) * (if (visible) 0.28f else 0.21f) >= 0f
-        val switch = if (close) 33f else 28f
-        close = farTris == 0 || d2 <= switch * switch
+        // Never clip the forward hemisphere. Preserve head translation and
+        // another 8–12 degrees behind it for fast turns and late latching.
+        visible = tier <= detail.index && d2 < limit * limit && depth + extent + 0.22f +
+            kotlin.math.sqrt(d2) * (if (visible) 0.21f else 0.14f) >= 0f
+        close = farTris == 0 || d2 <= if (close) nearSq else enterSq
         // Prioritise the visible foreground after a jump. While swimming,
         // start ten metres before the switch, even behind the head.
         val wanted = if (close) 1 else 2
         val missing = levels[wanted-1] == null
-        val approaching = if (close) d2 > 23f*23f else d2 < 38f*38f
+        val approaching = if (close) d2 > preloadFarSq else d2 < preloadNearSq
         uploadPriority = when {
             tier > detail.index || pending == null -> 0
             visible && missing -> if (close) 4 else 3

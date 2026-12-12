@@ -1,5 +1,6 @@
 package com.riba2534.abyssalgarden.render
 
+import com.riba2534.abyssalgarden.DEBUG_DIAGNOSTICS
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -47,6 +48,7 @@ class AbyssalSceneHandle(
     val highDetailOnlyEntities: List<Entity>,
     val mediumAndHighEntities: List<Entity>,
     val visibility: ReefVisibility,
+    val study: FrameStudy?,
     val totalEntities: Int,
     val totalVertices: Int,
     val totalTriangles: Int,
@@ -54,6 +56,7 @@ class AbyssalSceneHandle(
 ) : Closeable {
 
     fun applyDetailTier(tier: DetailTier) {
+        study?.cancel()
         visibility.applyDetailTier(tier)
         val showMedium = tier != DetailTier.LOW
         val showHigh = tier == DetailTier.HIGH
@@ -66,6 +69,7 @@ class AbyssalSceneHandle(
     }
 
     override fun close() {
+        study?.cancel()
         materials.close()
     }
 }
@@ -107,10 +111,10 @@ object SceneBuilder {
         }
         yield()
 
-        val metaLoaded = SystemClock.elapsedRealtime()
+        val metaLoaded = if (DEBUG_DIAGNOSTICS) SystemClock.elapsedRealtime() else 0L
         // 2. Load compiled ShaderGraph bundle & four linear textures on Main thread
         val materials = AbyssalMaterials.load()
-        val materialsLoaded = SystemClock.elapsedRealtime()
+        val materialsLoaded = if (DEBUG_DIAGNOSTICS) SystemClock.elapsedRealtime() else 0L
         yield()
 
         onProgress(SceneLoadProgress("Sculpting abyssal canyons…", 0.22f))
@@ -168,6 +172,7 @@ object SceneBuilder {
 
         val cells = mutableListOf<ReefCell>()
         val entryEye = Viewpoints.buildAll(worldMeta).first().position
+        val study = createFrameStudy(entryEye)
         var deferred = 0
         var deferredTriangles = 0
         // A bounded pipeline keeps disk reads on a single worker while the
@@ -186,6 +191,9 @@ object SceneBuilder {
                 val range = when (entry.assetName) {
                     "jellyfish.bin", "jellyfish_bg.bin" -> 125f
                     "god_rays.bin" -> 128f
+                    // Particle billboards collapse at 110 m. Bounds also cover the
+                    // maximum plant sway and the shared stereo centre.
+                    "glints.bin" -> 110f
                     "fish_schools.bin" -> 124f
                     "reef_micro_core.bin", "reef_micro_extra.bin" -> 86f
                     else -> if (entry.assetName.startsWith("terrain_")) 230f else 132f
@@ -195,14 +203,17 @@ object SceneBuilder {
                     if (part.distant) continue
                     if (parts.size > 1) {
                         val far = parts.getOrNull(i+1)?.takeIf { it.distant }
-                        val cell = ReefCell(part, far, entry.tierTag, range, entryEye) { payload, visible ->
+                        val closeLimit = if (entry.assetName == "kelp_core.bin") 45f else 33f
+                        // The upload closure must not retain the original mesh byte array.
+                        val studyFar = DEBUG_DIAGNOSTICS && study?.distant(part) == true
+                        val cell = ReefCell(part, far, entry.tierTag, range, entryEye, closeLimit) { payload, visible ->
                             val mesh = BinaryMeshLoader.uploadToGpu(payload).mesh
                             val entity = ModelEntity(mesh, entry.material).apply {
                                 setName(payload.name)
                                 if (!visible) enabled = false
                             }
                             entry.parent.addChild(entity)
-                            CellDisplay { entity.enabled = it }
+                            study?.track(entry.assetName, entity, cell = true, far = studyFar) ?: CellDisplay { entity.enabled = it }
                         }
                         cells.add(cell)
                         totalVerts += part.vertexCount + (far?.vertexCount ?: 0)
@@ -210,7 +221,7 @@ object SceneBuilder {
                         if (far != null && cell.deferredTriangles == 0) entityCount++
                         if (cell.deferredTriangles != 0) {
                             deferred++
-                            deferredTriangles += cell.deferredTriangles
+                            if (DEBUG_DIAGNOSTICS) deferredTriangles += cell.deferredTriangles
                         }
                         entityCount++
                         if (entityCount % 24 == 0) yield()
@@ -228,6 +239,7 @@ object SceneBuilder {
                         }
                     }
                     entry.parent.addChild(entity)
+                    study?.track(entry.assetName, entity)
                     entityCount++
                     when {
                         entry.tierTag == 1 -> mediumAndHigh += entity
@@ -355,10 +367,10 @@ object SceneBuilder {
         yield()
 
         val elapsed = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "StartupMs metadata=${metaLoaded-t0} materials=${materialsLoaded-metaLoaded} " +
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "StartupMs metadata=${metaLoaded-t0} materials=${materialsLoaded-metaLoaded} " +
             "meshes=${elapsed-(materialsLoaded-t0)} deferred=$deferred deferredTris=$deferredTriangles")
         onProgress(SceneLoadProgress("Abyssal Garden ready", 1f))
-        Log.i(
+        if (DEBUG_DIAGNOSTICS) Log.i(
             TAG,
             "Scene built in ${elapsed}ms: initialEntities=$entityCount allVerts=$totalVerts allTris=$totalTris whaleGroundY=${worldMeta.whaleGroundY}",
         )
@@ -379,6 +391,7 @@ object SceneBuilder {
             highDetailOnlyEntities = highOnly,
             mediumAndHighEntities = mediumAndHigh,
             visibility = ReefVisibility(cells, entryEye),
+            study = study,
             totalEntities = entityCount + deferred,
             totalVertices = totalVerts,
             totalTriangles = totalTris,

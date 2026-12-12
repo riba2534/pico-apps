@@ -1,0 +1,177 @@
+package com.riba2534.abyssalgarden
+
+import com.riba2534.abyssalgarden.garden.DetailTier
+import com.riba2534.abyssalgarden.garden.Vec3
+import com.riba2534.abyssalgarden.garden.Viewpoints
+import com.riba2534.abyssalgarden.render.AbymPayload
+import com.riba2534.abyssalgarden.render.BinaryMeshLoader
+import com.riba2534.abyssalgarden.render.CellDisplay
+import com.riba2534.abyssalgarden.render.ReefCell
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import org.junit.Assert.*
+import org.junit.Test
+
+class ReefReliefTest {
+    private fun records(asset: String) = BinaryMeshLoader.records(asset,
+        File("src/main/assets/abyssal/$asset.bin").readBytes())
+
+    private fun AbymPayload.vertices(check: (FloatArray) -> Unit) {
+        val raw = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val v = FloatArray(strideBytes / 4)
+        repeat(vertexCount) { i ->
+            for (j in v.indices) v[j] = raw.getFloat(vertexByteOffset + i * strideBytes + j * 4)
+            check(v)
+        }
+    }
+
+    @Test fun farLeavesRetainEndpointsStipesAndWaveSeeds() {
+        val parts = records("kelp_core")
+        assertEquals(221946, parts.filterNot { it.distant }.sumOf { it.indexCount / 3 })
+        assertEquals(36, parts.count { it.distant })
+        for ((i, far) in parts.withIndex()) {
+            if (!far.distant) continue
+            val near = parts[i-1]
+            assertFalse(near.distant)
+            fun anchors(mesh: AbymPayload): List<Int> = buildList {
+                mesh.vertices { v ->
+                    val stem = abs(v[6] * 12f - 1f) < .01f
+                    if (stem || (abs(v[10]) == 1f && (v[11] == 0f || v[11] == 1f)))
+                        add(v.contentHashCode())
+                }
+            }
+            assertEquals(anchors(near), anchors(far))
+            assertTrue(far.indexCount < near.indexCount)
+            val point = Vec3(near.centerX,near.centerY,near.centerZ)
+            val cell = ReefCell(near,far,0,132f,point,45f) { _,_ -> CellDisplay {} }
+            fun count(d: Float) = cell.update(point + Vec3(near.halfX+d,0f,0f),DetailTier.HIGH,Vec3.ZERO)
+            cell.apply { if (deferredTriangles > 0) prepareAlternate() }
+            assertEquals(near.indexCount/3,count(44.9f))
+            assertEquals(far.indexCount/3,count(45.1f))
+            assertEquals(far.indexCount/3,count(40.1f))
+            assertEquals(near.indexCount/3,count(39.9f))
+            assertEquals(near.indexCount/3, cell.update(point,DetailTier.HIGH,Vec3.FORWARD))
+        }
+    }
+
+    @Test fun opticalDepthAndBubbleSupportAreBakedIntoTheShippedGeometry() {
+        fun curve(x:Float): Float {
+            val t=x.coerceIn(0f,1f)
+            return t*t*(3-2*t)
+        }
+        var particles = 0
+        records("bubbles").forEach { mesh -> mesh.vertices { v ->
+            val radius = .9f + .07f * curve((v[7]-.04f)/.18f)
+            assertEquals(radius+.001f,abs(v[10]),.00001f)
+            assertEquals(abs(v[10]),abs(v[11]))
+            particles++
+        } }
+        assertEquals(1417*4,particles)
+        assertTrue(records("glints").size>1)
+        var dense = 0
+        records("god_rays").forEach { mesh -> mesh.vertices { v ->
+            val d = v[9]
+            assertTrue(d in 0f..0.92f)
+            val trans = if (d==.92f) 0f else v[7]*curve(d/.2f)*curve((1-d)/.72f)*
+                Math.pow(2.0,.011*v[1]).toFloat()
+            assertEquals(trans,v[12],.00001f)
+            if (trans>.1f) dense++
+        } }
+        assertTrue(dense>1000)
+    }
+
+    @Test fun bloomLooksAtLivingCoralWithoutTurningEitherEye() {
+        val hull = records("shipwreck").single()
+        val b = ByteBuffer.wrap(hull.rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val points = ArrayList<Vec3>()
+        val ids = ArrayList<Int>()
+        hull.vertices { v ->
+            points.add(Vec3(v[0],v[1],v[2]))
+            ids.add((v[6]*12+.5f).toInt())
+        }
+        val rot = Viewpoints.SHIPWRECK_ROTATION
+        val inv = com.riba2534.abyssalgarden.garden.Quat(-rot.x,-rot.y,-rot.z,rot.w)
+        val ray = inv.rotate(Vec3(-19f,0f,-17f).normalized())
+        val right = inv.rotate(Vec3(17f,0f,-19f).normalized())
+        for (h in listOf(-.2f,0f,.2f)) for (x in listOf(-.032f,0f,.032f)) {
+            val eye=Vec3(.01804f,-2.2926f,2.78697f)+right*x+inv.rotate(Vec3.UP)*h
+            b.position(hull.indexByteOffset)
+            fun index() = if (hull.indexByteLength==hull.indexCount*2) b.short.toInt() and 65535 else b.int
+            var nearest=Float.POSITIVE_INFINITY
+            var material=-1
+            repeat(hull.indexCount/3) {
+                val i=index()
+                val a=points[i]
+                val e=points[index()]-a
+                val f=points[index()]-a
+                val normal=ray cross f
+                val det=e dot normal
+                if (abs(det)<1e-8f) return@repeat
+                val s=eye-a
+                val q=s cross e
+                val u=(s dot normal)/det
+                val v=(ray dot q)/det
+                val d=(f dot q)/det
+                if (u>=0 && v>=0 && u+v<=1 && d>0 && d<nearest) {
+                    nearest=d
+                    material=ids[i]
+                }
+            }
+            // At the centre the coral now has a shaded skeleton (4) and
+            // separate live cups (5). Check the illuminated tips as well
+            // as the first surface, for both eyes at each seated height.
+            assertTrue(material == 4 || material == 5)
+            assertTrue(nearest in 1.5f..2.35f)
+            val hit = eye + ray * nearest
+            assertTrue(points.indices.count {
+                ids[it] == 5 && (points[it] - hit).lengthSq() < .22f*.22f
+            } >= 60)
+        }
+    }
+
+    @Test fun timberReliefAndTwinDeadlights() {
+        val ports = intArrayOf(0,0)
+        val grain = mutableSetOf<Int>()
+        records("shipwreck").single().vertices { v ->
+            if (abs(v[1]+1.2f)<.21f && v[2] in -1.90f..-1.86f && abs(abs(v[0])-.92f)<.18f &&
+                abs(v[6]*12-7)<.01f && v[7]>.97f) ports[if (v[0]<0) 0 else 1]++
+            if (v[7]==.12f && v[9]==.44f && v[2] in -1.85f..-1.82f) grain += (v[8]*100).toInt()
+        }
+        assertArrayEquals(intArrayOf(41,41), ports)
+        assertTrue(grain.size >= 24)
+    }
+
+    @Test fun liveCoralReachesBothSidesOfTheHatch() {
+        val fans=intArrayOf(0,0)
+        val body=intArrayOf(0,0)
+        records("shipwreck").single().vertices { v ->
+            if (abs(v[6]*12f-5)<.01f && v[2] in 1.5f..4.8f && v[1] in -2.5f..-.7f) {
+                assertTrue(abs(v[0])>1.05f)
+                assertTrue(v[8] < .6f)
+                fans[if (v[0]<0) 0 else 1]++
+            }
+            if (abs(v[6]*12f-4)<.01f) {
+                assertTrue(abs(v[0])>1.05f)
+                body[if (v[0]<0) 0 else 1]++
+            }
+        }
+        assertTrue(fans[0]>400 && fans[0]==fans[1])
+        assertTrue(body[0]>fans[0] && body[0]==body[1])
+    }
+
+    @Test fun whaleEyesAreEmbeddedOnBothFlanks() {
+        val eyes = intArrayOf(0,0)
+        var noseRadius = 0f
+        records("leviathan").single().vertices { v ->
+            if (abs(abs(v[10]-.5f)-.26f)<.014f && abs(v[11]-.157f)<.006f) {
+                assertEquals((13.5f-v[2])/28f,v[9],.00001f)
+                eyes[if (v[0]<0) 0 else 1]++
+            }
+            if (v[2] in 13.42f..13.45f) noseRadius = maxOf(noseRadius,abs(v[0]))
+        }
+        assertTrue(eyes[0] >= 40 && eyes[0]==eyes[1])
+        assertTrue(noseRadius > .34f)
+    }
+}

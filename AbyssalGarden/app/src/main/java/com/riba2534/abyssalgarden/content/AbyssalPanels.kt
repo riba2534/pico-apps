@@ -652,7 +652,11 @@ fun HudDockPanel(ui: AbyssalUiState) {
                             Text("摇杆游动可随时接管", color = OceanText, fontSize = 12.sp)
                         }
                         Stage.BLOOM -> {
-                            DiveButton("回鲸尾看鱼群", true) { AbyssalController.selectViewpoint(1) }
+                            if (ui.gliding || ui.canExitHold) {
+                                DiveButton(if (ui.gliding) "手动接管" else "跟游出舱", true) { AbyssalController.toggleGlide() }
+                            } else {
+                                DiveButton("回鲸尾看鱼群", true) { AbyssalController.selectViewpoint(1) }
+                            }
                             DiveButton("再玩一轮") { AbyssalController.startSong(false) }
                         }
                         Stage.LISTEN, Stage.REPLY -> Text("听三声后按节奏回奏", color = OceanText, fontSize = 12.sp)

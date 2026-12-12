@@ -37,6 +37,7 @@ class WhaleSong {
     private var clock = 0f
     private var previousTap = 0f
     private var round = -1
+    private var exitLeg = 0
     private val pattern get() = patterns[round]
     private val intervals get() = gaps[round]
     private val playing get() = stage == Stage.LISTEN || stage == Stage.REPLY
@@ -45,7 +46,8 @@ class WhaleSong {
         Stage.SANCTUARY -> sanctuary
         Stage.SECOND -> second
         Stage.GUIDE -> if (waypoint == route.lastIndex) fix ?: hold else route[waypoint]
-        Stage.LISTEN, Stage.REPLY -> hold
+        Stage.LISTEN, Stage.REPLY -> lamps
+        Stage.BLOOM -> if (following) exitRoute[exitLeg] else null
         else -> null
     }
 
@@ -69,6 +71,7 @@ class WhaleSong {
         firstRay = Vec3.ZERO
         beat = 0
         waypoint = 0
+        exitLeg = 0
         lightTime = 0f
         nextCall = 0f
     }
@@ -77,7 +80,7 @@ class WhaleSong {
      * Turning and looking around remain independent of this movement. */
     fun assistedVelocity(eye: Vec3, input: SwimInput): Vec3? {
         if (!following) return null
-        if (abs(input.forward) + abs(input.strafe) + abs(input.vertical) > 0.10f || input.boost) {
+        if (input.takesOverGlide) {
             following = false
             return null
         }
@@ -87,11 +90,49 @@ class WhaleSong {
             following = false
             return null
         }
-        val cap = if (stage == Stage.SECOND || waypoint >= route.size-2) 1.65f else 4.2f
+        val cap = when (stage) {
+            Stage.BLOOM -> if (exitLeg < OPEN_LEG) 1.65f else 4.2f
+            Stage.SECOND -> 1.65f
+            else -> if (waypoint >= route.size-2) 1.65f else 4.2f
+        }
         return delta.normalized() * minOf(cap, distance * 1.4f)
     }
 
-    fun toggleFollow() {
+    // Pick up the local leg after a pause or manual detour. A swimmer who
+    // already cleared the hatch must not be guided backwards into the ship.
+    private fun exitTarget(eye: Vec3): Int? {
+        if (stage != Stage.BLOOM) return null
+        val p = shipLocal(eye)
+        if (insideCabin(p) || (p.z in 3.6f..8.5f && abs(p.x)<1.15f && p.y in -3.5f..-1.1f)) {
+            if (p.z < 3.1f) return 0
+            if (p.z < 5.9f) return 1
+            if (p.z < 8.5f - ARRIVAL) return 2
+        }
+        if ((eye - overlook).lengthSq() < ARRIVAL * ARRIVAL) return null
+        var nearest = 1.5f * 1.5f
+        var leg: Int? = null
+        for (i in OPEN_LEG..exitRoute.lastIndex) {
+            val start = exitRoute[i-1]
+            val line = exitRoute[i] - start
+            val fraction = (((eye - start) dot line) / line.lengthSq()).coerceIn(0f, 1f)
+            val distanceSq = (eye - (start + line * fraction)).lengthSq()
+            if (distanceSq < nearest) {
+                nearest = distanceSq
+                leg = if (i < exitRoute.lastIndex && (1f - fraction) * line.length() < BEND) i+1 else i
+            }
+        }
+        return leg
+    }
+
+    fun canExit(eye: Vec3): Boolean = exitTarget(eye) != null
+
+    fun toggleFollow(eye: Vec3? = null) {
+        if (stage == Stage.BLOOM) {
+            val target = if (following || eye == null) null else exitTarget(eye)
+            following = target != null
+            if (target != null) exitLeg = target
+            return
+        }
         following = !following && (stage == Stage.SECOND || stage == Stage.GUIDE)
     }
 
@@ -144,9 +185,14 @@ class WhaleSong {
         waiting = (hold - eye).length() / SonarSystem.WAVE_SPEED_MPS
     }
 
-    fun inHold(eye: Vec3): Boolean {
+    private fun shipLocal(eye: Vec3): Vec3 {
         val q = Viewpoints.SHIPWRECK_ROTATION
-        val p = Quat(-q.x, -q.y, -q.z, q.w).rotate(eye - Viewpoints.SHIPWRECK_POSITION)
+        return Quat(-q.x, -q.y, -q.z, q.w).rotate(eye - Viewpoints.SHIPWRECK_POSITION)
+    }
+
+    fun inHold(eye: Vec3): Boolean = insideCabin(shipLocal(eye))
+
+    private fun insideCabin(p: Vec3): Boolean {
         return abs(p.x) < 1.65f && p.y in -3.65f..-1.1f && p.z in -0.4f..3.85f
     }
 
@@ -190,6 +236,10 @@ class WhaleSong {
         clock += dt
         if (stage == Stage.BLOOM) {
             signal = (signal + dt*0.44f).coerceAtMost(1f)
+            val radius = if (exitLeg in OPEN_LEG until exitRoute.lastIndex) BEND else ARRIVAL
+            if (following && (eye-exitRoute[exitLeg]).length() < radius) {
+                if (exitLeg == exitRoute.lastIndex) following = false else exitLeg++
+            }
             return null
         }
         if (stage == Stage.SANCTUARY || stage == Stage.SECOND) {
@@ -254,7 +304,8 @@ class WhaleSong {
     }
 
     fun description(eye: Vec3, forward: Vec3, right: Vec3, sonarReady: Boolean = true): String {
-        val goal = destination ?: return if (stage == Stage.BLOOM) "鲸歌寻舱完成 · 鱼群回游，珊瑚绽放 · 可在菜单重玩" else ""
+        val goal = destination ?: exitTarget(eye)?.let { exitRoute[it] } ?:
+            return if (stage == Stage.BLOOM) "鲸歌寻舱完成 · 鱼群回游，珊瑚绽放 · 可在菜单重玩" else ""
         val delta = goal - eye
         val degrees = (atan2(delta dot right, delta dot forward) * 57.296f).roundToInt()
         val turn = when {
@@ -280,7 +331,8 @@ class WhaleSong {
             }
             Stage.GUIDE -> if (waypoint < route.size-2) "已定位 · 跟随鲸歌 · $nav" else "穿过双灯舱门 · $nav"
             Stage.LISTEN -> (if (mistakes > 0) "再试一次" else "听鲸歌") +
-                " · " + if (beat == 0 || lightTime <= 0) "下单环低音 · 上双环高音" else if (pattern[beat-1]) "高音 · 上双环 · 右" else "低音 · 下单环 · 左"
+                " · 铜灯$turn · " + if (beat == 0 || lightTime <= 0) "下单环低音 · 上双环高音" else if (pattern[beat-1]) "高音 · 上双环 · 右" else "低音 · 下单环 · 左"
+            Stage.BLOOM -> if (following) "跟游出舱至亮区 · $nav" else "珊瑚绽放 · $nav · 可跟游出舱至亮区"
             Stage.REPLY -> {
                 val key = if (assisted) "任一扳机或 A" else if (pattern[beat]) "右扳机 · 高" else "左扳机 · 低"
                 val countdown = if (beat == 0) "现在开始" else {
@@ -298,8 +350,16 @@ class WhaleSong {
         val second = Vec3(8.1f,-39.7f,1.35f)
         fun ship(z: Float) = Viewpoints.SHIPWRECK_POSITION + Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3(0f,-2.3f,z))
         val hold = ship(2.2f)
+        val lamps = ship(-1.38f)
         val route = listOf(Vec3(18f,-25f,24f), Vec3(30f,-16f,30f), Vec3(47f,-20f,24f),
             Vec3(51f,-27f,13f), ship(8.5f), ship(6f), hold)
+        private const val OPEN_LEG = 3
+        private const val BEND = 1.3f
+        private const val ARRIVAL = .46f
+        val overlook = Vec3(27f,-15.5f,24f)
+        // Retrace the entrance channel before rounding the submerged ridge.
+        private val exitRoute = listOf(ship(3.4f), ship(6.2f), ship(8.5f),
+            route[3], route[2], Vec3(35f,-14.7f,22f), Vec3(30f,-14.6f,22f), overlook)
         private val patterns = arrayOf(booleanArrayOf(false,true,false), booleanArrayOf(true,false,true))
         private val gaps = arrayOf(floatArrayOf(0.86f,1.34f), floatArrayOf(1.34f,0.86f))
     }

@@ -92,6 +92,7 @@ class AbyssalUiState {
     var songHint by mutableStateOf("")
     var songStage by mutableStateOf(WhaleSong.Stage.FREE)
     var gliding by mutableStateOf(false)
+    var canExitHold by mutableStateOf(false)
     var slowSwim by mutableStateOf(false)
     var directed by mutableStateOf(false)
 
@@ -161,7 +162,7 @@ object AbyssalController {
     private var whaleTime = 0f
     private val song = WhaleSong()
     private var lastStage = WhaleSong.Stage.FREE
-    private val frameIntervals = LongArray(64)
+    private val frameIntervals = LongArray(if (DEBUG_DIAGNOSTICS) 64 else 0)
     private var intervalCount = 0
     private var logFrames = false
 
@@ -176,6 +177,7 @@ object AbyssalController {
     private var transition: Transition? = null
 
     private fun measureTransition(handle: AbyssalSceneHandle) {
+        if (!DEBUG_DIAGNOSTICS) return
         val sample = transition ?: return
         val now = SystemClock.elapsedRealtimeNanos()
         val elapsed = now - sample.start
@@ -194,7 +196,7 @@ object AbyssalController {
     private fun recordInterval(now: Long): Float {
         val delta = if (lastUpdateNs == 0L) 0L else now - lastUpdateNs
         lastUpdateNs = now
-        if (logFrames && delta > 0) {
+        if (DEBUG_DIAGNOSTICS && logFrames && delta > 0) {
             transition?.let { if (it.frames > 0) it.peakNs = maxOf(it.peakNs, delta) }
             frameIntervals[intervalCount++] = delta
             if (intervalCount == frameIntervals.size) {
@@ -297,7 +299,7 @@ object AbyssalController {
             if (simMode == AppMode.DIVING) openMenuInternal()
             wasBoosting = false
         }
-        Log.i(INPUT_TAG, "Lifecycle ON_PAUSE: cleared controller latches and paused motion")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Lifecycle ON_PAUSE: cleared controller latches and paused motion")
     }
 
     fun onResumeLifecycle() {
@@ -308,14 +310,14 @@ object AbyssalController {
             lastUpdateNs = 0L
             recenterInternal(realignPanels = true)
         }
-        Log.i(INPUT_TAG, "Lifecycle ON_RESUME: cleared controller latches and scheduled recenter")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Lifecycle ON_RESUME: cleared controller latches and scheduled recenter")
     }
 
     fun onSystemRecenter() {
         pendingActions.add {
             recenterInternal(realignPanels = true)
             flashInternal("系统空间已重新居中")
-            Log.i(INPUT_TAG, "System recenter event applied")
+            if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "System recenter event applied")
         }
     }
 
@@ -326,7 +328,7 @@ object AbyssalController {
                 for (c in cmds) {
                     executeCommand(c)
                 }
-                Log.i(INPUT_TAG, "System Back handled -> ${cmds.joinToString()}")
+                if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "System Back handled -> ${cmds.joinToString()}")
             }
         }
     }
@@ -398,9 +400,18 @@ object AbyssalController {
         lastUpdateNs = 0L
         whaleTime = 0f
         song.leave()
-        intervalCount = 0
-        logFrames = false
-        transition = null
+        lastLeftOnline = false
+        lastRightOnline = false
+        if (DEBUG_DIAGNOSTICS) {
+            intervalCount = 0
+            logFrames = false
+            transition = null
+            lastStage = WhaleSong.Stage.FREE
+            lastCtrlState = null
+            lastCtrlSupport = null
+            inputLogAccum = 0f
+            logAccum = 0f
+        }
         wasBoosting = false
         simMode = AppMode.LOADING
         simHasDivedBefore = false
@@ -485,7 +496,7 @@ object AbyssalController {
             sceneHandle?.applyDetailTier(tier)
             haptics.triggerUiConfirm(ControllerSide.RIGHT)
             flashInternal("画质档位：${tier.label}")
-            Log.i(TAG, "Action: setDetailTier tier=$tier")
+            if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: setDetailTier tier=$tier")
             syncUiToMain(sceneHandle)
         }
     }
@@ -526,9 +537,9 @@ object AbyssalController {
     fun toggleGlide() {
         pendingActions.add {
             if (simMode == AppMode.DIVING) {
-                song.toggleFollow()
+                song.toggleFollow(currentEye())
                 if (!song.following) physics.stopVelocity()
-                Log.i(TAG, "Glide ${song.following} stage=${song.stage}")
+                if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Glide ${song.following} stage=${song.stage}")
             }
         }
     }
@@ -552,7 +563,17 @@ object AbyssalController {
     }
 
     fun debugScene(name: String) {
+        if (!DEBUG_DIAGNOSTICS) return
         pendingActions.add {
+            // Kotlin can emit the synthetic lambda even if its enqueue site is folded away.
+            if (!DEBUG_DIAGNOSTICS) return@add
+            if (name == "cost" || name == "range") {
+                if (canStudy() && logFrames) {
+                    sceneHandle?.study?.begin(name == "range", computeHeadBasisInGarden(currentTransform()).first)
+                }
+                return@add
+            }
+            sceneHandle?.study?.cancel()
             logFrames = true
             transition = Transition(name, SystemClock.elapsedRealtimeNanos())
             val yaw = viewpoints.first().yaw
@@ -570,6 +591,10 @@ object AbyssalController {
             }
             val probe = when (name) {
                 "near" -> Viewpoint(7, name, "近伞", "", p, p + head)
+                "roots" -> {
+                    val eye = bell - head * 2.55f - Vec3(0f,1.58f,0f)
+                    Viewpoint(13, name, "伞缘须根", "", eye, eye + head)
+                }
                 "whale" -> {
                     whaleTime = 10f
                     val whale = LeviathanOrbit.evaluate(13f).position
@@ -579,6 +604,8 @@ object AbyssalController {
                     target + Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3(0f,-0.42f,12f)), WhaleSong.ship(5.5f))
                 "hold" -> Viewpoint(10, name, "共鸣舱", "",
                     target + Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3(0f,-1.28f,2.4f)), WhaleSong.ship(-1.38f))
+                "base" -> Viewpoint(14, name, "铜灯底座", "",
+                    target + Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3(0f,-2.65f,2.65f)), WhaleSong.ship(-1.38f))
                 "muzzle" -> {
                     whaleTime = 10f
                     val pose = LeviathanOrbit.evaluate(12.7f)
@@ -614,7 +641,7 @@ object AbyssalController {
         audio?.setMuted(simMuted)
         haptics.triggerTransition()
         flashInternal("潜入深海 · 扳机/A 声呐 · 握把冲刺 · B 隐显面板")
-        Log.i(TAG, "Action: diveIn vp=${viewpoints.getOrElse(simCurrentVpIndex) { viewpoints.first() }.id}")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: diveIn vp=${viewpoints.getOrElse(simCurrentVpIndex) { viewpoints.first() }.id}")
         syncUiToMain(sceneHandle)
     }
 
@@ -626,7 +653,7 @@ object AbyssalController {
         song.suspendMovement()
         alignPanelsToCurrentHmd()
         haptics.triggerUiConfirm(ControllerSide.LEFT)
-        Log.i(TAG, "Action: openMenu")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: openMenu")
         syncUiToMain(sceneHandle)
     }
 
@@ -640,7 +667,7 @@ object AbyssalController {
 
     private fun selectViewpointInternal(id: Int) {
         if (simMode == AppMode.LOADING) return
-        if (song.active) song.leave()
+        if (song.active) song.leave() else song.suspendMovement()
         val idx = (id - 1).coerceIn(0, viewpoints.lastIndex)
         val vp = viewpoints[idx]
         physics.jumpToViewpoint(vp)
@@ -654,7 +681,7 @@ object AbyssalController {
         recenterInternal(realignPanels = true)
         haptics.triggerTransition()
         flashInternal("视角 ${vp.id} · ${vp.titleZh}")
-        Log.i(TAG, "Action: selectViewpoint id=${vp.id} (${vp.titleEn})")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: selectViewpoint id=${vp.id} (${vp.titleEn})")
         syncUiToMain(sceneHandle)
     }
 
@@ -670,7 +697,7 @@ object AbyssalController {
 
     private fun jumpToCreatureCloseUpInternal() {
         if (simMode == AppMode.LOADING) return
-        if (song.active) song.leave()
+        if (song.active) song.leave() else song.suspendMovement()
         physics.jumpToViewpoint(closeUpViewpoint)
         simCloseUpActive = true
         if (simMode == AppMode.MENU) {
@@ -681,13 +708,13 @@ object AbyssalController {
         recenterInternal(realignPanels = true)
         haptics.triggerTransition()
         flashInternal("生物特写 · 发光水母 / 荧光珊瑚 / 海葵")
-        Log.i(TAG, "Action: jumpToCreatureCloseUp")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: jumpToCreatureCloseUp")
         syncUiToMain(sceneHandle)
     }
 
     private fun toggleTourInternal() {
         if (simMode == AppMode.LOADING) return
-        if (song.active) song.leave()
+        if (song.active) song.leave() else song.suspendMovement()
         val active = physics.toggleTour()
         simCloseUpActive = false
         if (active && simMode == AppMode.MENU) {
@@ -699,7 +726,7 @@ object AbyssalController {
         }
         haptics.triggerUiConfirm(ControllerSide.LEFT)
         flashInternal(if (active) "开启 60 秒深海全景巡游" else "已切换回自由潜游")
-        Log.i(TAG, "Action: toggleTour active=$active")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: toggleTour active=$active")
         syncUiToMain(sceneHandle)
     }
 
@@ -708,7 +735,7 @@ object AbyssalController {
         audio?.setMuted(simMuted)
         haptics.triggerUiConfirm(ControllerSide.LEFT)
         flashInternal(if (simMuted) "水下声景已静音" else "水下声景已开启")
-        Log.i(TAG, "Action: toggleMute muted=$simMuted")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: toggleMute muted=$simMuted")
         syncUiToMain(sceneHandle)
     }
 
@@ -716,7 +743,7 @@ object AbyssalController {
         simShowStats = !simShowStats
         haptics.triggerUiConfirm(ControllerSide.RIGHT)
         flashInternal(if (simShowStats) "已开启性能统计" else "已关闭性能统计")
-        Log.i(TAG, "Action: toggleStats showStats=$simShowStats")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: toggleStats showStats=$simShowStats")
         syncUiToMain(sceneHandle)
     }
 
@@ -728,7 +755,7 @@ object AbyssalController {
             flashInternal("已显示深海控制栏")
         }
         haptics.triggerUiConfirm(ControllerSide.RIGHT)
-        Log.i(TAG, "Action: setHudHidden hidden=$hidden")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Action: setHudHidden hidden=$hidden")
         syncUiToMain(sceneHandle)
     }
 
@@ -736,7 +763,7 @@ object AbyssalController {
         simTurnMode = simTurnMode.next()
         haptics.triggerUiConfirm(ControllerSide.RIGHT)
         flashInternal("转向模式：${simTurnMode.labelZh}")
-        Log.i(INPUT_TAG, "Action: turnMode=$simTurnMode")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Action: turnMode=$simTurnMode")
         syncUiToMain(sceneHandle)
     }
 
@@ -744,7 +771,7 @@ object AbyssalController {
         simSteerMode = simSteerMode.next()
         haptics.triggerUiConfirm(ControllerSide.LEFT)
         flashInternal("游动导向：${simSteerMode.labelZh}")
-        Log.i(INPUT_TAG, "Action: steerMode=$simSteerMode")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Action: steerMode=$simSteerMode")
         syncUiToMain(sceneHandle)
     }
 
@@ -752,7 +779,7 @@ object AbyssalController {
         simTorchMode = simTorchMode.next()
         haptics.triggerUiConfirm(ControllerSide.RIGHT)
         flashInternal("深海探灯：${simTorchMode.labelZh}")
-        Log.i(INPUT_TAG, "Action: torchMode=$simTorchMode")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Action: torchMode=$simTorchMode")
         syncUiToMain(sceneHandle)
     }
 
@@ -786,14 +813,16 @@ object AbyssalController {
         audio?.triggerSonar(pan = pan, highPitch = side == ControllerSide.RIGHT)
         haptics.triggerSonarLaunch(side)
         flashInternal(if (side == ControllerSide.LEFT) "左手发射青蓝生物声呐" else "右手发射深海生物声呐")
-        Log.i(INPUT_TAG, "Sonar launched: side=$side")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Sonar launched: side=$side")
     }
 
     private fun playCue(cue: WhaleSong.Cue, eye: Vec3, right: Vec3) {
         val source = when (cue) {
             WhaleSong.Cue.WHALE -> SceneUpdater.liveLeviathanPosition
             WhaleSong.Cue.BEARING -> WhaleSong.hold
-            else -> WhaleSong.hold
+            WhaleSong.Cue.LOW, WhaleSong.Cue.HIGH -> WhaleSong.lamps +
+                Viewpoints.SHIPWRECK_ROTATION.rotate(Vec3((song.beat-2)*1.12f, .05f, 0f))
+            else -> WhaleSong.lamps
         }
         val pan = SonarSystem.panOf(source, eye, right)
         when (cue) {
@@ -810,7 +839,7 @@ object AbyssalController {
                 haptics.triggerTransition()
             }
         }
-        Log.i(TAG, "Song cue=$cue stage=${song.stage} beat=${song.beat}")
+        if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Song cue=$cue stage=${song.stage} beat=${song.beat}")
     }
 
     private fun recenterInternal(realignPanels: Boolean) {
@@ -822,7 +851,7 @@ object AbyssalController {
     }
 
     private fun executeCommand(cmd: ControllerCommand) {
-        Log.i(INPUT_TAG, "Command: $cmd mode=$simMode")
+        if (DEBUG_DIAGNOSTICS) Log.i(INPUT_TAG, "Command: $cmd mode=$simMode")
         when (cmd) {
             ControllerCommand.DiveIn -> diveInInternal()
             ControllerCommand.ToggleMenu -> toggleMenuInternal()
@@ -844,7 +873,13 @@ object AbyssalController {
 
     // ------------------------------------------------------------------ per-frame ECS tick
 
+    private fun canStudy() = !paused && simMode == AppMode.DIVING && simHudHidden &&
+        simCurrentVpIndex == 0 && !simCloseUpActive && simDetailTier == DetailTier.HIGH &&
+        !physics.tourActive && !song.active && physics.speed < .01f &&
+        (physics.position - viewpoints.first().position).lengthSq() < .01f
+
     fun tick(rawDt: Float) {
+        val studyStart = if (DEBUG_DIAGNOSTICS && sceneHandle?.study?.running == true) SystemClock.elapsedRealtimeNanos() else 0L
         val safeRawDt = if (rawDt.isFinite() && rawDt > 0f) rawDt else 0.0139f
         val dt = clamp(safeRawDt, 0.001f, 0.05f)
 
@@ -903,7 +938,7 @@ object AbyssalController {
                 // Physics tracks the room centre. Guidance and collision need the actual eye.
                 val roomDelta = (readRealHmdPosition() ?: anchorPos) - anchorPos
                 val beforeOffset = updatedXf.stageToGardenDir(roomDelta)
-                val yawBefore = physics.gardenYaw
+                val yawBefore = if (DEBUG_DIAGNOSTICS) physics.gardenYaw else 0f
                 val wasBlocked = physics.tourBlocked
                 physics.step(
                     dtSec = dt,
@@ -914,7 +949,7 @@ object AbyssalController {
                     assistedVelocity = song.assistedVelocity(physics.position + beforeOffset, swimInput),
                     trackedOffset = beforeOffset,
                 )
-                if (logFrames && physics.tourActive && physics.tourTimeSec in 30f..34f) {
+                if (DEBUG_DIAGNOSTICS && logFrames && physics.tourActive && physics.tourTimeSec in 30f..34f) {
                     val deltaYaw = wrapAngle(physics.gardenYaw-yawBefore)
                     Log.i(TAG, "TurnSample t=${physics.tourTimeSec} dt=$dt dyaw=$deltaYaw")
                 }
@@ -931,11 +966,13 @@ object AbyssalController {
             val eye = currentEye()
             val (listenerForward, listenerRight) = computeHeadBasisInGarden(currentTransform())
             if (simMode == AppMode.DIVING) {
+                val leaving = DEBUG_DIAGNOSTICS && song.stage == WhaleSong.Stage.BLOOM && song.following
                 val cue = song.step(if (interval > 0) interval else dt, eye)
+                if (DEBUG_DIAGNOSTICS && leaving && !song.following && logFrames) Log.i(TAG, "Song hatch cleared")
                 if (song.active) whaleTime = song.whaleTime
                 SceneUpdater.sample(elapsedSec, whaleTime, dt, sonarSystem)
                 cue?.let { playCue(it, eye, listenerRight) }
-                if (song.stage != lastStage) {
+                if (DEBUG_DIAGNOSTICS && song.stage != lastStage) {
                     lastStage = song.stage
                     Log.i(TAG, "Song stage=$lastStage assisted=${song.assisted} mistakes=${song.mistakes}")
                 }
@@ -953,7 +990,7 @@ object AbyssalController {
             )
             for (i in frameEchoes.indices) {
                 val echo = frameEchoes[i]
-                if (logFrames) Log.i(INPUT_TAG, "Echo $echo")
+                if (DEBUG_DIAGNOSTICS && logFrames) Log.i(INPUT_TAG, "Echo $echo")
                 haptics.triggerSonarEcho(echo.sourceSide)
                 when (echo.kind) {
                     SonarEchoKind.LEVIATHAN -> {
@@ -1019,7 +1056,7 @@ object AbyssalController {
                 torchFocusRight = actionMapper.torchFocusRight,
             )
 
-            if (logFrames) measureTransition(handle)
+            if (DEBUG_DIAGNOSTICS && logFrames) measureTransition(handle)
 
             // 8. Drive procedural stereo audio engine + spatial creature/vent proximity soundscapes
             LeviathanOrbit.evaluateSingleProximity(
@@ -1061,16 +1098,26 @@ object AbyssalController {
                 jellyPan = jellyProx.pan,
             )
 
-            logInputDiagnostics(dt, swimInput)
+            // Keep the previous tracking flags for the next tick's disconnect check in both variants.
+            if (DEBUG_DIAGNOSTICS) logInputDiagnostics(dt, swimInput)
+            lastLeftOnline = handTracker.left.trackingActive
+            lastRightOnline = handTracker.right.trackingActive
         }
 
         if (!paused && interval > 0f) updateStatsAndUi(interval, dt, handle)
+        if (DEBUG_DIAGNOSTICS && studyStart != 0L) handle.study?.let {
+            if (canStudy()) {
+                it.finishTick(studyStart, currentEye(), computeHeadBasisInGarden(currentTransform()).first)
+            } else {
+                it.cancel()
+            }
+        }
     }
 
     private fun drainPendingActions() {
         while (true) {
             val action = pendingActions.poll() ?: break
-            runCatching { action() }.onFailure { Log.w(TAG, "Queued action failed: ${it.message}") }
+            runCatching { action() }.onFailure { Log.w(TAG, "Queued action failed") }
         }
     }
 
@@ -1146,7 +1193,7 @@ object AbyssalController {
             panelPos = anchorPos
             panelYaw = anchorYaw
             anchored = true
-            Log.i(TAG, "Anchored real HMD")
+            if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Anchored real HMD")
             return
         }
         // Only fall back after scene is loaded; never lock dummy fallback while HMD is warming up during load
@@ -1156,7 +1203,7 @@ object AbyssalController {
             panelPos = anchorPos
             panelYaw = anchorYaw
             anchored = true
-            Log.i(TAG, "Anchored fallback (no live HMD pose yet)")
+            if (DEBUG_DIAGNOSTICS) Log.i(TAG, "Anchored fallback (no live HMD pose yet)")
         }
     }
 
@@ -1261,6 +1308,7 @@ object AbyssalController {
     }
 
     private fun logInputDiagnostics(dt: Float, swim: SwimInput) {
+        if (!DEBUG_DIAGNOSTICS) return
         val ctrl = controllers
         val st = ctrl?.state
         val sup = ctrl?.supportState
@@ -1275,8 +1323,6 @@ object AbyssalController {
             )
             lastCtrlState = st
             lastCtrlSupport = sup
-            lastLeftOnline = lOn
-            lastRightOnline = rOn
         }
 
         inputLogAccum += dt
@@ -1325,6 +1371,7 @@ object AbyssalController {
             syncUiToMain(handle)
         }
 
+        if (!DEBUG_DIAGNOSTICS) return
         logAccum += dt
         if (logAccum >= 4.0f) {
             logAccum = 0f
@@ -1369,6 +1416,7 @@ object AbyssalController {
         val toastSnap = toastText
         val songStage = song.stage
         val gliding = song.following
+        val canExit = songStage == WhaleSong.Stage.BLOOM && song.canExit(currentEye())
         val slow = physics.slowSwim
         val directed = physics.guidedYaw
         val hint = if (songStage == WhaleSong.Stage.FREE) "" else {
@@ -1407,6 +1455,7 @@ object AbyssalController {
             ui.songStage = songStage
             ui.songHint = hint
             ui.gliding = gliding
+            ui.canExitHold = canExit
             ui.slowSwim = slow
             ui.directed = directed
             ui.stats = ui.stats.copy(

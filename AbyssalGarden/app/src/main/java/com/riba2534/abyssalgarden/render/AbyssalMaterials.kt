@@ -1,5 +1,6 @@
 package com.riba2534.abyssalgarden.render
 
+import com.riba2534.abyssalgarden.DEBUG_DIAGNOSTICS
 import android.util.Log
 import com.pico.spatial.core.ecs.LoadType
 import com.pico.spatial.core.ecs.resource.AssetBundle
@@ -362,7 +363,7 @@ class AbyssalMaterials private constructor(
             val torchConeMat = loadInteract()
             val sonarShellMats = List(SonarSystem.MAX_WAVES) { loadInteract() }
 
-            Log.i(
+            if (DEBUG_DIAGNOSTICS) Log.i(
                 TAG,
                 "Loaded 8 custom GLSL ShaderGraph shaders (${mantaMats.size} mantas + Abyssal Leviathan, 4 linear textures, " +
                     "dual-hand interact + ${sonarShellMats.size} sonar shells); " +
