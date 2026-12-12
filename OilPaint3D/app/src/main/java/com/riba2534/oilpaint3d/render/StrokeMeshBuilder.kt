@@ -5,11 +5,13 @@ import com.riba2534.oilpaint3d.oil.Quat
 import com.riba2534.oilpaint3d.oil.Rgb
 import com.riba2534.oilpaint3d.oil.Vec3
 import com.riba2534.oilpaint3d.oil.clamp01
+import com.riba2534.oilpaint3d.oil.lerp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Zero-boxing primitive-array 3D mesh & brushstroke builder.
@@ -152,6 +154,62 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         idxCap = newCap
     }
 
+    // Single writer, like scratch. Scene preparation and live updates on distinct
+    // builders must never share a mutable foot position or pair of pigments.
+    private var ray: RayDab? = null
+    internal fun rayDab(): RayDab = ray ?: RayDab().also { ray = it }
+
+    internal class RayDab {
+        var x = 0f
+        var y = 0f
+        var z = 0f
+        val colors = FloatArray(6)
+    }
+
+    /** Base-pinned, upright glow stroke. Retain the atlas cell of the original
+     * seed even when indoor culling moves this quad into a different slot. */
+    internal fun addRay(dab: RayDab, alongX: Float, alongY: Float, width: Float, length: Float, cell: Int) {
+        val x = dab.x + 0f // Same base offset as adding Vec3(0, dy, 0), including signed zero.
+        val y = dab.y
+        val z = dab.z + 0f
+        val dist = sqrt(x * x + y * y + z * z)
+        val valid = dist > 1e-6f && dist.isFinite()
+        val nx = if (valid) -x / dist else 0f
+        val ny = if (valid) -y / dist else 1f
+        val nz = if (valid) -z / dist else 0f
+        val rx = alongY * nz - 0f * ny
+        val ry = 0f * nx - alongX * nz
+        val rz = alongX * ny - alongY * nx
+        val normSq = rx * rx + ry * ry + rz * rz
+        val side = sqrt(normSq)
+        val fallback = normSq < 1e-4f
+        val hw = width * .5f
+        val hl = length * .5f
+        val ax = if (fallback) hw else rx / side * hw
+        val ay = if (fallback) 0f else ry / side * hw
+        val az = if (fallback) 0f else rz / side * hw
+        val bx = alongX * hl
+        val by = alongY * hl
+        val cx = x + bx
+        val cy = y + by
+        val uv = BrushAtlas.uvForCell(cell)
+        val rgb = dab.colors
+        val r = rgb[0]
+        val g = rgb[1]
+        val b = rgb[2]
+        val r2 = rgb[3]
+        val g2 = rgb[4]
+        val b2 = rgb[5]
+        val start = vertexCount
+        addVertex(cx - ax - bx, cy - ay - by, z - az, nx, ny, nz, uv.u0, uv.v0, r, g, b)
+        addVertex(cx + ax - bx, cy + ay - by, z + az, nx, ny, nz, uv.u1, uv.v0,
+            lerp(r, r2, .45f), lerp(g, g2, .45f), lerp(b, b2, .45f))
+        addVertex(cx + ax + bx, cy + ay + by, z + az, nx, ny, nz, uv.u1, uv.v1, r2, g2, b2)
+        addVertex(cx - ax + bx, cy - ay + by, z - az, nx, ny, nz, uv.u0, uv.v1,
+            lerp(r, r2, .72f), lerp(g, g2, .72f), lerp(b, b2, .72f))
+        addQuadIndices(start, start + 1, start + 2, start + 3)
+    }
+
     /** Packs sRGB [Rgb] into an unpacked linear-space RGBA quadruplet (or raw linear when [alreadyLinear]=true). */
     fun addVertex(
         px: Float, py: Float, pz: Float,
@@ -160,6 +218,12 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         c: Rgb,
         a: Float = 1f,
         alreadyLinear: Boolean = false,
+    ): Int = addVertex(px, py, pz, nx, ny, nz, u, v, c.r, c.g, c.b, a, alreadyLinear)
+
+    private fun addVertex(
+        px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float,
+        u: Float, v: Float, red: Float, green: Float, blue: Float,
+        a: Float = 1f, alreadyLinear: Boolean = false,
     ): Int {
         if (streamingCount != 0) {
             val i = vertexCount++
@@ -172,9 +236,9 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
             scratch[offset++] = nz
             scratch[offset++] = u
             scratch[offset++] = 1f - v
-            scratch[offset++] = if (alreadyLinear) max(0f, c.r) else Transfer.linear(c.r)
-            scratch[offset++] = if (alreadyLinear) max(0f, c.g) else Transfer.linear(c.g)
-            scratch[offset++] = if (alreadyLinear) max(0f, c.b) else Transfer.linear(c.b)
+            scratch[offset++] = if (alreadyLinear) max(0f, red) else Transfer.linear(red)
+            scratch[offset++] = if (alreadyLinear) max(0f, green) else Transfer.linear(green)
+            scratch[offset++] = if (alreadyLinear) max(0f, blue) else Transfer.linear(blue)
             scratch[offset] = clamp01(a)
             return i
         }
@@ -187,13 +251,13 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         uv[u2] = u; uv[u2 + 1] = 1f - v // PICO Unlit samples from the lower left, bitmap rows start at the top.
         val c4 = i * 4
         if (alreadyLinear) {
-            col[c4] = max(0f, c.r)
-            col[c4 + 1] = max(0f, c.g)
-            col[c4 + 2] = max(0f, c.b)
+            col[c4] = max(0f, red)
+            col[c4 + 1] = max(0f, green)
+            col[c4 + 2] = max(0f, blue)
         } else {
-            col[c4] = OilColor.srgbToLinear(c.r)
-            col[c4 + 1] = OilColor.srgbToLinear(c.g)
-            col[c4 + 2] = OilColor.srgbToLinear(c.b)
+            col[c4] = OilColor.srgbToLinear(red)
+            col[c4 + 1] = OilColor.srgbToLinear(green)
+            col[c4 + 2] = OilColor.srgbToLinear(blue)
         }
         col[c4 + 3] = clamp01(a)
         if (px < minX) minX = px; if (px > maxX) maxX = px

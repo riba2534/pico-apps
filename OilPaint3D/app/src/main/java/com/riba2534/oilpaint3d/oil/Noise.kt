@@ -149,6 +149,38 @@ class NoiseTable(val size: Int = 256, seed: Long = 7L) {
         }
     }
 
+    /** Two adjacent rows for one fixed vertical coordinate. Extend each by
+     * the wrapped first texel. Blend horizontally first, as in sample(). */
+    internal class Row(table: NoiseTable, v: Float, channel: Int) {
+        private val size = table.size
+        private val top = FloatArray(size + 1)
+        private val bottom = FloatArray(size + 1)
+        private val ty: Float
+
+        init {
+            require(size > 0 && (size and (size - 1)) == 0 && channel in 0..3 && v.isFinite())
+            val y = fract(v) * size
+            val iy = y.toInt()
+            ty = y - iy
+            val row0 = (iy and (size - 1)) * size
+            val row1 = ((iy + 1) and (size - 1)) * size
+            for (i in 0..size) {
+                val x = i and (size - 1)
+                top[i] = table.data[(row0 + x) * 4 + channel]
+                bottom[i] = table.data[(row1 + x) * 4 + channel]
+            }
+        }
+
+        fun sample(u: Float): Float {
+            val x = fract(u) * size
+            // A tiny negative u can round fract(u) to 1. Keep tx before wrapping.
+            val ix = x.toInt()
+            val tx = x - ix
+            val i = ix and (size - 1)
+            return lerp(lerp(top[i], top[i + 1], tx), lerp(bottom[i], bottom[i + 1], tx), ty)
+        }
+    }
+
     fun sample(u: Float, v: Float, ch: Int): Float {
         val fx = fract(u) * size
         val fy = fract(v) * size

@@ -40,6 +40,10 @@ object AuroraSceneBuilder {
         val curtain: Int,
         val kind: Int, // 0=ray, 1=broad glow, 2=bright foot, 3=rose tip
     ) {
+        init {
+            require(curtain in 0..2 && kind in 0..3)
+        }
+
         val r = OilHash.hash4(seed)
         val q = OilHash.hash4(seed * 1.7f + 3f)
 
@@ -67,6 +71,35 @@ object AuroraSceneBuilder {
             1 -> upper.apply(OilColor.curtainBase(min(1f, start + (0.36f + 0.32f * r.z))))
             2 -> upper.apply(Rgb(0.08f, 0.92f, 0.55f))
             else -> upper.apply(Rgb(0.55f, 0.15f, 0.75f))
+        }
+
+        internal fun colors(out: FloatArray, intensity: Float, tip: Float, gain: Float, paint: Float) {
+            if (gain == 0f) {
+                out.fill(0f)
+                return
+            }
+            if (kind < 2) lower.curtainInto(out, 0, start, intensity, base)
+            else {
+                out[0] = base.r
+                out[1] = base.g
+                out[2] = base.b
+            }
+            if (cap == null) upper.curtainInto(out, 3, tip, intensity)
+            else {
+                out[3] = cap.r
+                out[4] = cap.g
+                out[5] = cap.b
+            }
+            for (j in 0..2) {
+                out[j] *= gain
+                out[j + 3] *= gain * .92f
+            }
+            if (paint != 0f) {
+                val gold = paint * gain
+                out[0] += .38f * gold
+                out[1] += .17f * gold
+                out[2] += .026f * gold
+            }
         }
 
         fun bottom(intensity: Float) = if (kind < 2) lower.apply(OilColor.curtainColour(start, intensity, base)) else base
@@ -789,38 +822,38 @@ object AuroraSceneBuilder {
      * Evaluates the exact 3-curtain Aurora path `foot(u, k)` adapted from `aurora_main.js`
      * scaled cleanly to sit 130m–480m above/around the viewer inside the 820m VR sky dome.
      */
-    private fun auroraFoot(u: Float, k: Int, t: Float): Vec3 {
-        val raw = when (k) {
+    private fun auroraFoot(u: Float, k: Int, t: Float, out: StrokeMeshBuilder.RayDab) {
+        val x: Float
+        val y: Float
+        val z: Float
+        when (k) {
             0 -> {
                 val ph = u * 8f - t * 0.05f
-                Vec3(
-                    11000f * u + 1500f * sin(ph),
-                    1950f + 240f * sin(u * 5f + t * 0.05f) + 90f * sin(u * 31f - t * 0.7f),
-                    -9200f + 2300f * cos(ph * 0.83f + 0.5f) + 800f * sin(u * 19f + t * 0.33f) + 260f * sin(u * 47f - t * 0.65f),
-                )
+                x = 11000f * u + 1500f * sin(ph)
+                y = 1950f + 240f * sin(u * 5f + t * 0.05f) + 90f * sin(u * 31f - t * 0.7f)
+                z = -9200f + 2300f * cos(ph * 0.83f + 0.5f) + 800f * sin(u * 19f + t * 0.33f) + 260f * sin(u * 47f - t * 0.65f)
             }
-            1 -> Vec3(
-                15500f * u + 800f * sin(u * 6f + t * 0.04f),
-                2450f + 120f * sin(u * 23f + t * 0.5f),
-                -15200f + 1600f * sin(u * 5f + 1.3f + t * 0.03f) + 500f * sin(u * 29f - t * 0.4f),
-            )
+            1 -> {
+                x = 15500f * u + 800f * sin(u * 6f + t * 0.04f)
+                y = 2450f + 120f * sin(u * 23f + t * 0.5f)
+                z = -15200f + 1600f * sin(u * 5f + 1.3f + t * 0.03f) + 500f * sin(u * 29f - t * 0.4f)
+            }
             else -> {
                 val ang = lerp(-1.42f, 1.10f, u * 0.5f + 0.5f)
-                val z = 2600f * kotlin.math.tan(ang)
-                Vec3(
-                    1900f + 1500f * sin(z / 2600f + t * 0.05f) + 420f * sin(z / 700f - t * 0.33f),
-                    2150f + 120f * sin(z / 500f + t * 0.6f),
-                    z,
-                )
+                z = 2600f * kotlin.math.tan(ang)
+                x = 1900f + 1500f * sin(z / 2600f + t * 0.05f) + 420f * sin(z / 700f - t * 0.33f)
+                y = 2150f + 120f * sin(z / 500f + t * 0.6f)
             }
         }
-        val dist = max(raw.length(), 1f)
-        val shellDist = when (k) {
+        val dist = max(sqrt(x * x + y * y + z * z), 1f)
+        val scale = when (k) {
             0 -> 580f
             1 -> 690f
             else -> 485f
-        }
-        return raw * (shellDist / dist)
+        } / dist
+        out.x = x * scale
+        out.y = y * scale
+        out.z = z * scale
     }
 
     /**
@@ -829,6 +862,7 @@ object AuroraSceneBuilder {
      */
     fun buildAuroraVeilStrokes(): StrokeMeshBuilder {
         val b = StrokeMeshBuilder(1200)
+        val dab = b.rayDab()
         val rng = LcgRng(9091L)
         val counts = intArrayOf(520, 260, 380)
         for (k in 0..2) {
@@ -838,7 +872,8 @@ object AuroraSceneBuilder {
                 val edge = smoothstep(1.0f, 0.78f, abs(u))
                 if (edge < 0.05f) continue
                 val r = OilHash.hash4(i * 2.13f + k * 71f)
-                val foot = auroraFoot(u, k, 0f)
+                auroraFoot(u, k, 0f, dab)
+                val foot = Vec3(dab.x, dab.y, dab.z)
                 val toCenter = (-foot).normalized()
                 val along = Vec3((r.w - 0.5f) * 0.08f, 1f, 0f).normalized()
                 val across = (along cross toCenter).let { if (it.lengthSq() < 1e-4f) Vec3.RIGHT else it.normalized() }
@@ -859,6 +894,21 @@ object AuroraSceneBuilder {
             }
         }
         return b
+    }
+
+    private class CurtainNoise(k: Int) {
+        private val noise = NoiseTable.shared
+        val reach = NoiseTable.Row(noise, .21f + k * .17f, 0)
+        val ray = NoiseTable.Row(noise, .63f + k * .29f, 1)
+        val fine = NoiseTable.Row(noise, .11f + k * .4f, 2)
+        val height = NoiseTable.Row(noise, .37f + k * .2f, 3)
+    }
+
+    // Safe publication by JVM class initialization. Only the immutable rows
+    // depend on the curtain, never time, eye position or controller feedback.
+    private object CurtainRows {
+        val bands = Array(3) { CurtainNoise(it) }
+        val length = NoiseTable.Row(NoiseTable.shared, .77f, 3)
     }
 
     internal fun buildRaySeeds(): List<CurtainRaySeed> {
@@ -898,43 +948,52 @@ object AuroraSceneBuilder {
         brushPressure: Float = 0f,
         sight: CabinSight? = null,
     ) {
-        val noise = NoiseTable.shared
+        // Keep the 1.7 * t phase finite even for a corrupt animation clock.
+        val t = if ((time * 1.7f).isFinite()) time else 0f
+        val glow = sanitizeFinite(glowStrength, 1f).coerceAtLeast(0f)
+        val direction = clamp(sanitizeFinite(brushDirection), -1f, 1f)
+        val pressure = clamp01(sanitizeFinite(brushPressure))
+        val dab = b.rayDab()
+        val rows = CurtainRows.bands
+        val lengthRow = CurtainRows.length
         val hasRipple = rippleState?.hasActiveWave == true
         val waves = rippleState?.waves
         b.clearForRewrite()
         if (initial) b.expandBounds(0f, 220f, -200f, 760f, 520f, 760f)
-        val tilt = brushDirection * .24f * brushPressure
-        val rising = Vec3(tilt, 1f, 0f).normalized()
-        val falling = Vec3(tilt, -1f, 0f).normalized()
-        val black = Rgb(0f, 0f, 0f)
+        val tilt = direction * .24f * pressure
+        val norm = sqrt(tilt * tilt + 1f)
+        val alongX = tilt / norm
+        val alongY = 1f / norm
 
         for (i in seeds.indices) {
             val s = seeds[i]
             val k = s.curtain
             val speed = if (k == 1) -0.002f else 0.0032f
-            val u = fract(s.u0 + time * speed) * 2f - 1f
-            val foot = auroraFoot(u, k, time)
+            val u = fract(s.u0 + t * speed) * 2f - 1f
+            auroraFoot(u, k, t, dab)
+            val noise = rows[k]
             if (sight != null) {
                 val maxLength = (if (k == 1) 185f else 245f) * 1.4f * (if (hasRipple) 1.79f else 1.38f)
-                if (!sight.seesRay(foot, s.kind, brushPressure, maxLength)) continue
+                if (!sight.seesRay(dab.x, dab.y, dab.z, s.kind, pressure, maxLength)) continue
             }
-            val edge = smoothstep(1.0f, 0.78f, abs(u)) * glowStrength
+            val edge = smoothstep(1.0f, 0.78f, abs(u)) * glow
             val r = s.r
             val q = s.q
             val near = if (k == 2) 1f else 0f
 
-            var reach = smoothstep(0.24f, 0.68f, noise.r(u * 0.33f + time * 0.004f + k * 0.31f, 0.21f + k * 0.17f))
+            var reach = smoothstep(0.24f, 0.68f, noise.reach.sample(u * 0.33f + t * 0.004f + k * 0.31f))
             reach = max(reach, 0.56f * near)
-            val ray = lerp(1.0f, 0.45f, near) * noise.g(u * lerp(5f, 17f, near) - time * 0.028f, 0.63f + k * 0.29f) + 0.35f * near
-            val fine = noise.b(u * lerp(21f, 55f, near) + time * 0.07f, 0.11f + k * 0.4f)
-            val surgeD = (fract(u * 0.5f + 0.5f - time * 0.035f + k * 0.37f) - 0.5f) / 0.08f
+            val ray = lerp(1.0f, 0.45f, near) * noise.ray.sample(u * lerp(5f, 17f, near) - t * 0.028f) + 0.35f * near
+            val fine = noise.fine.sample(u * lerp(21f, 55f, near) + t * 0.07f)
+            val surgeD = (fract(u * 0.5f + 0.5f - t * 0.035f + k * 0.37f) - 0.5f) / 0.08f
             val surge = exp(-(surgeD * surgeD))
 
             var waveBoost = 0f
             if (hasRipple && waves != null) {
                 for (wIdx in waves.indices) {
                     val wv = waves[wIdx]
-                    if (!wv.active) continue
+                    if (!wv.active || wv.maxAge <= 0f || !wv.maxAge.isFinite() || !wv.age.isFinite() ||
+                        !wv.strength.isFinite() || !wv.uCenter.isFinite() || !wv.radius.isFinite()) continue
                     val env = clamp01(1f - wv.age / wv.maxAge)
                     val ringDist = abs(abs(u - wv.uCenter) - wv.radius) / 0.15f
                     waveBoost += wv.strength * exp(-(ringDist * ringDist)) * env
@@ -946,7 +1005,7 @@ object AuroraSceneBuilder {
                 (0.60f + 0.85f * fine) * (1f + 1.50f * surge) * (1f + 0.88f * waveBoost)
 
             val baseLen = (if (k == 1) 185f else 245f) *
-                (0.60f + 0.80f * noise.a(u * 1.1f - time * 0.003f, 0.77f)) *
+                (0.60f + 0.80f * lengthRow.sample(u * 1.1f - t * 0.003f)) *
                 (1f + 0.38f * surge + 0.30f * waveBoost)
             val s0 = s.start
             val power: Float
@@ -954,12 +1013,12 @@ object AuroraSceneBuilder {
             var tip = 0f
             when (s.kind) {
                 0 -> {
-                    val sp = noise.a(u * (if (k == 2) 83f else 37f) - time * 0.02f, 0.37f + k * 0.2f)
+                    val sp = noise.height.sample(u * (if (k == 2) 83f else 37f) - t * 0.02f)
                     val tall = (0.34f + 0.42f * r.z) * (0.72f + 1.45f * sp * sp)
                     val mid = s0 + tall * 0.42f
                     val bold = q.x > 0.82f
                     val crown = 0.32f * smoothstep(0.35f, 0.75f, mid) * smoothstep(0.35f, 0.85f, intensity)
-                    val burn = intensity * (exp(-mid * 1.65f) + crown) * (0.85f + 0.25f * sin(mid * 7f - time * 1.7f + u * 55f)) * edge
+                    val burn = intensity * (exp(-mid * 1.65f) + crown) * (0.85f + 0.25f * sin(mid * 7f - t * 1.7f + u * 55f)) * edge
                     power = burn * (0.72f + 1.05f * q.z * q.z) * (if (bold) 1.35f else 1.0f)
                     tip = min(1.05f, s0 + tall * 0.95f)
                     h = baseLen * tall
@@ -984,27 +1043,12 @@ object AuroraSceneBuilder {
             val clampedPow = min(power, 1.30f)
             val alive = smoothstep(0.03f, 0.14f, clampedPow)
             if (sight != null && alive == 0f) continue
-            val paint = if (brushPressure == 0f) 0f else brushPressure * (.5f + .5f * sin(8f * u - time * brushDirection))
-            val pos = foot + Vec3(0f, s0 * baseLen + 27f * paint, 0f)
-            val toCenter = (-pos).normalized()
-            val along = if (s.kind == 3) falling else rising
-            val across = (along cross toCenter).let { if (it.lengthSq() < 1e-4f) Vec3.RIGHT else it.normalized() }
+            val paint = if (pressure == 0f) 0f else pressure * (.5f + .5f * sin(8f * u - t * direction))
+            dab.y += s0 * baseLen + 27f * paint
             val gain = (if (s.kind == 2) 0.85f else 0.64f) * alive * clampedPow
-            // Keep every exterior slot, including zero-area ones, in its original order.
-            val c1 = if (gain == 0f) black else s.bottom(intensity) * gain
-            val c2 = if (gain == 0f) black else s.top(tip, intensity) * (gain * 0.92f)
-            b.addDab(
-                center = pos,
-                along = along,
-                across = across,
-                normal = toCenter,
-                width = s.width * alive * (1f + paint * .7f),
-                length = h * alive,
-                cell = i % 4,
-                c1 = if (paint == 0f) c1 else c1 + Rgb(.38f, .17f, .026f) * (paint * gain),
-                c2 = c2,
-                basePinned = true,
-            )
+            s.colors(dab.colors, intensity, tip, gain, paint)
+            b.addRay(dab, alongX, if (s.kind == 3) -alongY else alongY,
+                s.width * alive * (1f + paint * .7f), h * alive, i % 4)
         }
     }
 

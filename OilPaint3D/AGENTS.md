@@ -38,7 +38,7 @@
      - **蜿蜒流光秋溪与古朴原木小桥**：流光金琥珀倒影溪面、155 块青苔圆润卵石、26 根手绘厚涂拱形桥板与立柱 X 扶手垂藤；
      - **灵动生命与微距生态**：240 槽动态活态池（14 只立体双翼轻缓拍动的厚涂飞鸟/秋雁 + 48 片顺溪漂流旋转的红枫落叶 + 150 道流动金琥珀溪纹）、220 槽眼前 0.6–4.5m 金色花粉光尘（随手柄秋风旋涡齐舞！）与溪面阳光水花、110 簇红白毒蝇伞与金黄鸡油菌蘑菇、220 簇紫菀/金菊/白雏菊点彩野花、14 根翡翠厚涂苔藓倒木、树干背阴面翡翠厚涂苔藓与攀爬红叶藤蔓、分层通透且带遒劲板根的 Hero Oak 巨橡树冠。
    - `WandererBuilder.kt`：精修旅人分层编织围巾肩领、24×16 深褶皱多笔触钴蓝斗篷（独立肩枢轴随步幅轻柔摆动）、撞色帽带与独立灯芯枢轴动态摇曳的四层光晕铸铁提灯（放大零偏移）。
-   - `SceneHost.kt` & `InteractiveFxHost.kt`：全量动态网格按固定容量零 GC 分配并错峰落在 `dynFrame % 3` 三帧槽，强引用持有场景天空与地面纹理，保持高帧率与快速异步加载。
+   - `SceneHost.kt` & `InteractiveFxHost.kt`：动态网格复用顶点缓冲区，按 `dynFrame % 3` 分批更新。极光保留 1450 条光丝，固定噪声行先横向插值再纵向插值。当前眼位、笔压、方向与波纹在同一批内生效。
 
 4. **空间听觉声景与 SDK 绑定层（`audio/`、`OilPaintController.kt`、`content/HomeStage.kt`）**
    - `tools/gen_audio.py` 生成 15 个 44.1kHz 立体声 WAV（含无缝循环 `hearth_crackle` 柴火噼啪、`stream_babble` 潺潺溪水及 `bird_call` 清脆林鸟啁啾）。
@@ -63,18 +63,15 @@
 ## 构建、验证与插机真机验收步骤
 
 ```bash
-# 1. 本地全量验证（25 项 JVM 单测 + Android Lint 0 错 + Debug APK）
+# 1. 本地全量验证（Debug 和 Release 各 68 项 JVM 单测，分别检查 Lint 并构建 APK）
 cd OilPaint3D
 JAVA_HOME="$HOME/.pico/primer-cli/jdk/jdk-21.0.13.1+2/Contents/Home" \
-  ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+  ./gradlew --offline --no-daemon --max-workers=1 :app:testDebugUnitTest :app:testReleaseUnitTest \
+  :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleRelease
 
-# 2. 插上 PICO Space Pro 后：安装与启动（将 <DEVICE_SERIAL> 替换为 pico-cli device list 输出的设备序列号）
-pico-cli app install --device <DEVICE_SERIAL> --apk app/build/outputs/apk/debug/app-debug.apk
-pico-cli app launch --device <DEVICE_SERIAL> --package com.riba2534.oilpaint3d
-
-# 3. 实时查看手柄与帧率诊断日志
-pico-cli log --device <DEVICE_SERIAL> -n 200 | grep -E "OilPaintInput|OilPaintPerf"
 ```
+
+真机诊断需另行获准。通过项目的设备排他脚本在同一轮内完成预检、同签核验、启动、采样和退出。调试包用 `OilPaintInput` 核对输入，`OilPaintPerf` 和 `OilFrames` 核对应用更新次数与间隔。截图与计时分轮进行。
 
 ### 插机佩戴重点观赏路线与真机验收清单（PICO Space Pro）
 1. **Aurora 极光雪脊首帧 & 旅人细节**：进入画卷先在 5.3m 退后赏画模式观察旅人——核验围巾肩领、深褶皱随走动微摆的钴蓝斗篷与独立跳动的四层光晕提灯；抬头赏梵高《星月夜》级同心星云旋涡、三环明月与偶发青金色油画流星；看眼前 0.6–4.2m 闪耀立体冰晶微尘，并向两侧远眺峡湾水面绿紫极光倒影。
@@ -90,4 +87,4 @@ pico-cli log --device <DEVICE_SERIAL> -n 200 | grep -E "OilPaintInput|OilPaintPe
    - 俯看桥下流光金琥珀水纹、顺流漂浮旋转的红枫落叶与两岸青苔卵石；
    - 抬头欣赏林隙盘旋拍翼的 14 只立体厚涂秋雁/林鸟与偶发方位化鸟鸣，伸手挥动右扳机搅动 180 颗金色花粉光尘与满天秋叶；
    - 切至「阳光空地」仰望通透雄伟的 Hero Oak 巨橡树冠与苔藓板根，俯身细看树根周围的红白毒蝇伞/金黄鸡油菌蘑菇簇、点彩野花与爬树红叶秋藤。
-4. **双手柄交互与帧率守门**：复测 Y 键纯净视野、B 短按/长按、30° 舒适瞬转、空中 192 槽画笔丝带（左扳机双击清笔）、HUD 射线保护，确认 `OilPaintPerf` 稳态维持 50–85 FPS 零过载。
+4. **双手柄交互与应用更新间隔**：复测 Y 键纯净视野、B 短按/长按、30° 舒适瞬转、空中 192 槽画笔丝带（左扳机双击清笔）、HUD 射线保护，按场景核对 `OilFrames.dtUs` 的中位数、第 95 和第 99 百分位及长间隔次数。`OilPaintPerf` 的 `fps` 字段表示每秒应用更新次数。`OilBatch.first` 加数组下标匹配同号 `OilRays`，该批次到下一次回调的间隔在下一次回调入口记录。显示刷新率和应用实际提交帧率须另取运行时指标。

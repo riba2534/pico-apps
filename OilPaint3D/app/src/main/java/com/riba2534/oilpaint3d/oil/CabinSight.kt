@@ -40,13 +40,16 @@ class CabinSight private constructor(val eye: Vec3, val skyOffset: Vec3, private
     fun seesSnow(p: Vec3, radius: Float) = visible(p.x - eye.x, p.z - eye.z, radius,
         p.y - eye.y - radius, p.y - eye.y + radius)
 
-    fun seesRay(foot: Vec3, kind: Int, pressure: Float, maxLength: Float): Boolean {
+    fun seesRay(foot: Vec3, kind: Int, pressure: Float, maxLength: Float) =
+        seesRay(foot.x, foot.y, foot.z, kind, pressure, maxLength)
+
+    internal fun seesRay(x: Float, y: Float, z: Float, kind: Int, pressure: Float, maxLength: Float): Boolean {
         // Footprint includes half the maximum width, negative start offset,
         // downward rose tips and the longest possible pressure-driven lean.
         val span = when (kind) { 0 -> 1.66f; 1 -> .68f; 2 -> .26f; else -> .22f } * maxLength
         val r = 22f * (1f + .7f * pressure)
-        val bottom = foot.y + skyOffset.y - r - .015f * maxLength - (if (kind == 3) span else 0f)
-        return visible(foot.x + skyOffset.x, foot.z + skyOffset.z,
+        val bottom = y + skyOffset.y - r - .015f * maxLength - (if (kind == 3) span else 0f)
+        return visible(x + skyOffset.x, z + skyOffset.z,
             r + .24f * pressure * span, bottom, Float.POSITIVE_INFINITY)
     }
 }
