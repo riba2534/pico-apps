@@ -1,15 +1,12 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.render
 
-import android.graphics.Bitmap
 import com.riba2534.oilpaint3d.oil.BrushShape
 import com.riba2534.oilpaint3d.oil.clamp
 import com.riba2534.oilpaint3d.oil.clamp01
 import com.riba2534.oilpaint3d.oil.lerp
 import com.riba2534.oilpaint3d.oil.smoothstep
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -35,11 +32,6 @@ object BrushAtlas {
 
     /** Warm creamy paint RGB bled into A=0 exterior pixels (`0x00EEEAE2`), eliminating dark halos. */
     const val EDGE_BLEED_TRANSPARENT: Int = (238 shl 16) or (234 shl 8) or 226
-
-    data class AtlasPair(
-        val impasto: Bitmap,
-        val glow: Bitmap,
-    )
 
     data class RawAtlasPixels(
         val impastoWidth: Int,
@@ -295,31 +287,4 @@ object BrushAtlas {
         return RawAtlasPixels(impW, impH, impPixels, glowW, glowH, glowPixels)
     }
 
-    suspend fun generate(impastoCellSize: Int = 512, glowCellSize: Int = 256): AtlasPair = coroutineScope {
-        val impW = impastoCellSize * COLS
-        val impH = impastoCellSize * ROWS
-        val impPixels = IntArray(impW * impH)
-
-        val glowW = glowCellSize * COLS
-        val glowH = glowCellSize * ROWS
-        val glowPixels = IntArray(glowW * glowH)
-
-        // Generate all 8 cells concurrently across SM8850P's 8 cores!
-        val jobs = (0 until COLS * ROWS).map { cell ->
-            async(Dispatchers.Default) {
-                rasterizeCellInto(cell, impastoCellSize, impW, impPixels, glowCellSize, glowW, glowPixels)
-            }
-        }
-        jobs.awaitAll()
-
-        // CRITICAL: isPremultiplied = false BEFORE setPixels() prevents Android from zeroing out RGB on A=0 pixels!
-        val impBmp = Bitmap.createBitmap(impW, impH, Bitmap.Config.ARGB_8888).apply {
-            isPremultiplied = false
-            setPixels(impPixels, 0, impW, 0, 0, impW, impH)
-        }
-        val glowBmp = Bitmap.createBitmap(glowW, glowH, Bitmap.Config.ARGB_8888).apply {
-            setPixels(glowPixels, 0, glowW, 0, 0, glowW, glowH)
-        }
-        AtlasPair(impBmp, glowBmp)
-    }
 }

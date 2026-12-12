@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.util.Log
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.oil.SceneId
 import com.riba2534.oilpaint3d.oil.Vec3
 import com.riba2534.oilpaint3d.oil.clamp
@@ -108,7 +109,10 @@ class AmbientAudio(context: Context) {
                 assets.openFd("audio/$name.wav").use { fd ->
                     ids[name] = pool.load(fd, 1)
                 }
-            }.onFailure { Log.w(TAG, "load $name failed", it) }
+            }.onFailure {
+                if (BuildConfig.DEBUG) Log.w(TAG, "load $name failed", it)
+                else Log.w(TAG, "Sound load failed")
+            }
         }
     }
 
@@ -163,7 +167,8 @@ class AmbientAudio(context: Context) {
                 }
             }
             player.setOnErrorListener { mp, what, extra ->
-                Log.w(TAG, "MediaPlayer error what=$what extra=$extra for $assetName")
+                if (BuildConfig.DEBUG) Log.w(TAG, "MediaPlayer error what=$what extra=$extra for $assetName")
+                else Log.w(TAG, "Playback failed")
                 synchronized(lock) {
                     if (isProximity && proximityPlayer === mp) proximityPrepared = false
                     else if (!isProximity && ambientPlayer === mp) ambientPrepared = false
@@ -173,7 +178,10 @@ class AmbientAudio(context: Context) {
             if (isProximity) proximityPrepared = false else ambientPrepared = false
             player.prepareAsync()
             player
-        }.onFailure { Log.w(TAG, "loop init failed for $assetName", it) }.getOrNull()
+        }.onFailure {
+            if (BuildConfig.DEBUG) Log.w(TAG, "loop init failed for $assetName", it)
+            else Log.w(TAG, "Audio loop failed")
+        }.getOrNull()
     }
 
     fun setPlaying(on: Boolean) {

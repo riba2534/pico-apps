@@ -31,6 +31,33 @@ object SceneUpdater {
     var liveLeviathanPosition: Vec3 = LeviathanOrbit.evaluate(0f).position
         private set
 
+    private val mantaPoses = Array(MantaOrbit.SPECS.size) { MantaOrbit.evaluate(MantaOrbit.SPECS[it], 0f) }
+    private var levPose = LeviathanOrbit.evaluate(0f)
+    private var lift = 0f
+    private var surgePhase = 0f
+    private var lastTransform: WorldStageTransform? = null
+    private var lastAnchor: Vec3? = null
+
+    fun reset() {
+        lift = 0f
+        surgePhase = 0f
+        lastTransform = null
+        lastAnchor = null
+    }
+
+    fun sample(time: Float, whaleTime: Float, dt: Float, sonar: SonarSystem) {
+        sonar.updateBells(time)
+        for (i in mantaPoses.indices) {
+            val p = MantaOrbit.evaluate(MantaOrbit.SPECS[i], time, sonar.mantaExcitement[i])
+            mantaPoses[i] = p
+            liveMantaPositions[i] = p.position
+        }
+        lift += (sonar.leviathanExcitement - lift) * com.riba2534.abyssalgarden.garden.damp(2f, dt)
+        surgePhase += dt * 0.30f * lift
+        levPose = LeviathanOrbit.evaluate(whaleTime, lift)
+        liveLeviathanPosition = levPose.position
+    }
+
     private val zeroVec4 = Vector4(0f, 0f, 0f, 0f)
 
     fun computeExposure(camGardenY: Float): Float {
@@ -42,6 +69,9 @@ object SceneUpdater {
         handle: AbyssalSceneHandle,
         timeSec: Float,
         camGarden: Vec3,
+        eye: Vec3,
+        forward: Vec3,
+        songSignal: Float,
         gardenYaw: Float,
         anchorPos: Vec3,
         anchorYaw: Float,
@@ -60,47 +90,45 @@ object SceneUpdater {
         val safeCam = if (camGarden.isFinite()) camGarden else Vec3(10f, -41.9f, 7f)
         val xf = WorldStageTransform.fromCamera(safeCam, gardenYaw, safeAnchor, anchorYaw)
 
-        if (handle.worldRoot.valid) {
+        handTracker.left.reproject(xf)
+        handTracker.right.reproject(xf)
+        handle.visibility.updateCells(eye, detailTier, forward)
+        if (handle.worldRoot.valid && xf != lastTransform) {
+            lastTransform = xf
             val q = xf.rotation.normalized()
             handle.worldRoot.components[TransformComponent::class.java]?.apply {
                 setPosition(Vector3(xf.rootPos.x, xf.rootPos.y, xf.rootPos.z))
                 setQuaternion(SQuat(q.x, q.y, q.z, q.w))
-                setScaleVector(Vector3(1f, 1f, 1f))
             }
         }
-        if (handle.skyRoot.valid) {
+        if (handle.skyRoot.valid && lastAnchor != safeAnchor) {
+            lastAnchor = safeAnchor
             handle.skyRoot.components[TransformComponent::class.java]?.apply {
                 setPosition(Vector3(safeAnchor.x, safeAnchor.y, safeAnchor.z))
                 setQuaternion(SQuat(0f, 0f, 0f, 1f))
-                setScaleVector(Vector3(1f, 1f, 1f))
             }
         }
 
         // Advance all 6 graceful manta ray orbits with sonar resonance excitement
-        val specs = MantaOrbit.SPECS
         for (i in handle.mantaEntities.indices) {
-            val excite = if (i < sonarSystem.mantaExcitement.size) sonarSystem.mantaExcitement[i] else 0f
-            val pose = MantaOrbit.evaluate(specs[i], timeSec, excite)
-            liveMantaPositions[i] = pose.position
+            val pose = mantaPoses[i]
             val entity = handle.mantaEntities[i]
             if (!entity.valid) continue
             val q = pose.rotation.normalized()
             entity.components[TransformComponent::class.java]?.apply {
                 setPosition(Vector3(pose.position.x, pose.position.y, pose.position.z))
                 setQuaternion(SQuat(q.x, q.y, q.z, q.w))
-                setScaleVector(Vector3(pose.scale, pose.scale, pose.scale))
             }
         }
 
         // Advance the 28m Abyssal Leviathan along its verified open-water Catmull-Rom patrol
-        val levPose = LeviathanOrbit.evaluate(timeSec, sonarSystem.leviathanExcitement)
-        liveLeviathanPosition = levPose.position
+        handle.materials.leviathanMat.setParameter("mantaPhase", surgePhase)
+        handle.materials.leviathanAuraMat.setParameter("mantaPhase", surgePhase)
         if (handle.leviathanEntity.valid) {
             val lq = levPose.rotation.normalized()
             handle.leviathanEntity.components[TransformComponent::class.java]?.apply {
                 setPosition(Vector3(levPose.position.x, levPose.position.y, levPose.position.z))
                 setQuaternion(SQuat(lq.x, lq.y, lq.z, lq.w))
-                setScaleVector(Vector3(1f, 1f, 1f))
             }
         }
 
@@ -147,7 +175,7 @@ object SceneUpdater {
         )
 
         // Primary volumetric dive torch cone (suppresses near eyes, in Menu, or when aiming at HUD)
-        val torchHand = handTracker.primaryTorchHand
+        val torchHand = if (leftHand.trackingActive && torchFocusLeft > torchFocusRight) leftHand else handTracker.primaryTorchHand
         val activeFocus = if (torchHand === leftHand) torchFocusLeft else torchFocusRight
         val baseBeam = when (torchMode) {
             TorchMode.OFF -> activeFocus * 1.15f
@@ -167,7 +195,6 @@ object SceneUpdater {
             handle.torchCone.components[TransformComponent::class.java]?.apply {
                 setPosition(Vector3(activeHand.stageTipPos.x, activeHand.stageTipPos.y, activeHand.stageTipPos.z))
                 setQuaternion(SQuat(q.x, q.y, q.z, q.w))
-                setScaleVector(Vector3(1f, 1f, 1f))
             }
             val hue = if (activeHand === leftHand) 0.08f else 0.42f
             handle.materials.torchConeMat.setParameter(
@@ -179,36 +206,42 @@ object SceneUpdater {
                 activeHand.gardenForward.x,
                 activeHand.gardenForward.y,
                 activeHand.gardenForward.z,
-                torchVis * baseBeam,
+                torchVis * baseBeam * (if (activeHand === leftHand) -1f else 1f),
             )
         } else {
             Vector4(0f, 0f, -1f, 0f)
         }
 
         // Synchronize pooled gossamer sonar ripple shells under worldRoot
+        var shellMask = 0
         var sonar0Pos = zeroVec4
-        var sonar0Meta = zeroVec4
+        var sonar0Meta = if (songSignal == 0f) zeroVec4 else Vector4(0f, 0f, 0f, songSignal)
         var sonar1Pos = zeroVec4
         var sonar1Meta = zeroVec4
         for (i in handle.sonarShells.indices) {
             val slot = sonarSystem.slots.getOrNull(i)
             val shell = handle.sonarShells[i]
             val active = slot != null && slot.active && slot.strength > 0.002f
-            setEntityEnabled(shell, active)
+            if (!active) setEntityEnabled(shell, false)
             if (active) {
                 val r = slot.radius.coerceAtLeast(0.15f)
-                shell.components[TransformComponent::class.java]?.apply {
+                // Whole shell is invisible inside near fade, or only normal
+                // incidence is visible. Keep surface and gameplay waves alive.
+                val separation = (eye-slot.origin).length() + 0.09f
+                val draw = r + separation >= 1.55f && separation > 0.25f*r
+                if (draw) shellMask = shellMask or (1 shl i)
+                setEntityEnabled(shell, draw)
+                if (draw) shell.components[TransformComponent::class.java]?.apply {
                     setPosition(Vector3(slot.origin.x, slot.origin.y, slot.origin.z))
                     setQuaternion(SQuat(0f, 0f, 0f, 1f))
                     setScaleVector(Vector3(r, r, r))
                 }
-                handle.materials.sonarShellMats[i].setParameter(
+                if (draw) handle.materials.sonarShellMats[i].setParameter(
                     "uInteractParam",
                     Vector4(slot.strength, slot.hue, 0f, 0f),
                 )
-                handle.materials.sonarShellMats[i].setParameter("uInteractVel", zeroVec4)
                 val posV = Vector4(slot.origin.x, slot.origin.y, slot.origin.z, r)
-                val metaV = Vector4(slot.strength, slot.bandWidth, slot.hue, slot.ageSec)
+                val metaV = Vector4(slot.strength, slot.bandWidth, slot.hue, if (i == 0) songSignal else 0f)
                 if (i == 0) {
                     sonar0Pos = posV; sonar0Meta = metaV
                 } else {
@@ -222,7 +255,8 @@ object SceneUpdater {
         val exposure = computeExposure(safeCam.y)
         val rootPosVec = Vector4(xf.rootPos.x, xf.rootPos.y, xf.rootPos.z, camZone)
         val rootRotVec = Vector4(xf.cosYaw, xf.sinYaw, exposure, detailTier.index.toFloat())
-        handle.materials.updateFrameUniforms(timeSec, rootPosVec, rootRotVec)
+        handle.materials.updateFrameUniforms(timeSec, rootPosVec, rootRotVec,
+            leftVis > 0.01f, rightVis > 0.01f, showTorchCone, shellMask)
 
         val handPosLVec = if (leftLightPower > 0.001f) {
             Vector4(leftHand.gardenTipPos.x, leftHand.gardenTipPos.y, leftHand.gardenTipPos.z, leftLightPower)
@@ -246,10 +280,12 @@ object SceneUpdater {
             sonar1Pos = sonar1Pos,
             sonar1Meta = sonar1Meta,
             swimFlow = swimFlowVec,
+            eye = Vector4(eye.x, eye.y, eye.z, 1f),
             mantaExcite = sonarSystem.mantaExcitement,
-            leviathanExcite = sonarSystem.leviathanExcitement,
+            leviathanExcite = lift,
         )
 
+        if (!handle.worldRoot.selfEnabled) handle.worldRoot.enabled = true
         return xf
     }
 

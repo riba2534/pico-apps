@@ -1,5 +1,6 @@
 package com.riba2534.oilpaint3d.interaction
 
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.oil.SceneId
 import com.riba2534.oilpaint3d.oil.clamp
 import com.riba2534.oilpaint3d.oil.sanitizeFinite
@@ -31,6 +32,8 @@ class DiagnosticTelemetry(
         activeStrokes: Int,
         hudGuarded: Boolean,
     ) {
+        // Compile the formatter out of Release even if a caller supplies a sink.
+        if (!BuildConfig.DEBUG) return
         val dt = clamp(sanitizeFinite(dtRaw), 0f, 0.05f)
         timer += dt
         val connKey = "${snapshot.leftConnected}:${snapshot.rightConnected}:${snapshot.providerState}:${snapshot.supportState}:$turnMode"
@@ -72,7 +75,7 @@ class DiagnosticTelemetry(
     }
 
     companion object {
-        const val TAG = "OilPaintInput"
+        val TAG get() = if (BuildConfig.DEBUG) "OilPaintInput" else ""
         const val DEFAULT_INTERVAL_SEC = 2.5f
     }
 }

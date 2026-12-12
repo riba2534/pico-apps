@@ -56,6 +56,8 @@ class AbyssalAudioEngine(
         synth.triggerSonar(pan = pan, highPitch = highPitch)
     }
 
+    fun playNote(high: Boolean, pan: Float) = synth.playNote(high, pan)
+
     fun triggerEcho(pan: Float = 0f, isManta: Boolean = false) {
         synth.triggerEcho(pan = pan, isManta = isManta)
     }
@@ -128,7 +130,7 @@ class AbyssalAudioEngine(
             running.set(false)
             return
         }
-        val frameChunk = 1024
+        val frameChunk = 512
         val bufBytes = maxOf(minBufBytes * 2, frameChunk * 4 * 2)
         var track: AudioTrack? = null
         try {
@@ -187,8 +189,8 @@ class AbyssalAudioEngine(
                     }
                 }
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Audio loop stopped: ${e.message}")
+        } catch (_: Throwable) {
+            Log.w(TAG, "Audio loop stopped")
         } finally {
             activeTrack = null
             runCatching {

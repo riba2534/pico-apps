@@ -52,14 +52,16 @@ import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
 import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
 import com.pico.spatial.ui.platform.toHandController
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.OilPaintApp
 import com.riba2534.oilpaint3d.OilPaintSystem
 import com.riba2534.oilpaint3d.StudioHudState
 import com.riba2534.oilpaint3d.audio.AmbientAudio
 import com.riba2534.oilpaint3d.interaction.DiagnosticTelemetry
-import com.riba2534.oilpaint3d.interaction.WandVisualMode
+import com.riba2534.oilpaint3d.interaction.TurnMode
+import com.riba2534.oilpaint3d.interaction.StudyStep
+import com.riba2534.oilpaint3d.interaction.StudioAction
 import com.riba2534.oilpaint3d.oil.SceneId
-import java.util.Locale
 
 private val CardBgAurora = Color(0xE807131B)
 private val CardBgAutumn = Color(0xE81C140E)
@@ -106,7 +108,7 @@ fun HomeStage() {
         hmd.addListener(hmdListener)
         val hmdStart = hmd.start()
 
-        Log.i(
+        if (BuildConfig.DEBUG) Log.i(
             DiagnosticTelemetry.TAG,
             "Stage providers started: ctrl=$ctrlStart(${controllers.state}/${controllers.supportState}) " +
                 "hmd=$hmdStart(${hmd.state}/${hmd.supportState})",
@@ -170,8 +172,8 @@ fun HomeStage() {
     SpatialView(
         modifier = Modifier.fillMaxSize(),
         attachments = {
-            AttachmentPanel("loading", IntSize(780, 260)) { MixingPaintOverlay(OilPaintApp.hud) }
-            AttachmentPanel("controls", IntSize(960, 700)) { GalleryControlPanel(OilPaintApp.hud) }
+            AttachmentPanel("loading", IntSize(860, 340)) { MixingPaintOverlay(OilPaintApp.hud) }
+            AttachmentPanel("controls", IntSize(1160, 860)) { GalleryControlPanel(OilPaintApp.hud) }
             AttachmentPanel("reopen", IntSize(240, 74)) { ReopenStudioPill(OilPaintApp.hud) }
         },
         initial = { content, attachments ->
@@ -191,7 +193,7 @@ fun HomeStage() {
                 content.addEntity(it)
                 OilPaintApp.reopenPanelEntity = it
             }
-            OilPaintApp.initialize(container)
+            OilPaintApp.initialize(container, context.applicationContext)
         },
     )
 }
@@ -212,9 +214,9 @@ private fun MixingPaintOverlay(h: StudioHudState) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("Oil Paint 3D · Mixing paint", style = PicoTheme.typography.headlineMedium, color = accent)
+        Text("立体油画世界", style = PicoTheme.typography.titleLarge, color = accent)
         Spacer(Modifier.height(14.dp))
-        Text(h.loadingStage, style = PicoTheme.typography.titleMedium, color = Color.White)
+        Text(h.loadingStage.substringBefore(" · ").take(16), style = PicoTheme.typography.bodyMedium, color = Color.White)
         Spacer(Modifier.height(18.dp))
         Box(
             modifier = Modifier
@@ -234,6 +236,7 @@ private fun MixingPaintOverlay(h: StudioHudState) {
 
 @Composable
 private fun ReopenStudioPill(h: StudioHudState) {
+    val panel = h.panel
     val isAurora = h.activeScene == SceneId.AURORA
     val bg = if (isAurora) CardBgAurora else CardBgAutumn
     val border = if (isAurora) BorderAurora else BorderAutumn
@@ -246,7 +249,7 @@ private fun ReopenStudioPill(h: StudioHudState) {
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Button(onClick = { OilPaintApp.togglePanel(fromUi = true) }, size = ButtonDefaults.Small) {
+        Button(onClick = { OilPaintApp.setPanelExpanded(panel, true) }, size = ButtonDefaults.Small) {
             Text("展开画室 (Y)")
         }
     }
@@ -254,6 +257,7 @@ private fun ReopenStudioPill(h: StudioHudState) {
 
 @Composable
 private fun GalleryControlPanel(h: StudioHudState) {
+    val panel = h.panel
     val isAurora = h.activeScene == SceneId.AURORA
     val bg = if (isAurora) CardBgAurora else CardBgAutumn
     val guideBg = if (isAurora) GuideBgAurora else GuideBgAutumn
@@ -296,189 +300,115 @@ private fun GalleryControlPanel(h: StudioHudState) {
             .padding(horizontal = 24.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        // Header row: title + live L/R controller connection badges + wand mode badge + hide button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text("Oil Paint 3D · 立体油画画室", style = PicoTheme.typography.titleLarge, color = accent)
-                Text(
-                    if (isAurora) "Aurora 极光雪原 · 提灯与极光星绘" else "Autumn wood 秋日森林 · 金风卷叶厚涂",
-                    style = PicoTheme.typography.bodySmall,
-                    color = SubText,
-                )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (isAurora) "极光画室" else "秋林画室", style = PicoTheme.typography.titleLarge, color = accent,
+                modifier = Modifier.weight(1f))
+            ControllerBadge("L", h.leftConnected, accent)
+            ControllerBadge("R", h.rightConnected, accent)
+            StudioButton(if (panel.paused) "继续" else "暂停", Modifier.weight(.6f)) { OilPaintApp.pressPause(panel) }
+            if (panel.canCollapse) {
+                StudioButton("收起 Y", Modifier.weight(.7f)) { OilPaintApp.setPanelExpanded(panel, false) }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ControllerBadge("L", h.leftConnected, accent)
-                ControllerBadge("R", h.rightConnected, accent)
-                val wandText = if (h.activeBrushStrokes > 0 && h.wandMode == WandVisualMode.IDLE) {
-                    "笔触 ${h.activeBrushStrokes}"
-                } else {
-                    h.wandMode.badgeZh
+        }
+        if (panel.paused) {
+            Text("画室已暂停。点继续恢复漫游和落笔。", color = accent, style = PicoTheme.typography.bodyMedium)
+            return@Column
+        }
+        if (h.studying) {
+            StudyPanel(h, accent)
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudioButton("极光雪原", Modifier.weight(1f)) { OilPaintApp.requestScene(SceneId.AURORA) }
+            StudioButton("秋日森林", Modifier.weight(1f)) { OilPaintApp.requestScene(SceneId.AUTUMN) }
+            StudioButton("借火入画", Modifier.weight(1f)) { OilPaintApp.studioAction(StudioAction.ENTER) }
+        }
+        Text("地标   /   X 轮换    ·    长按 B 换景", style = PicoTheme.typography.labelMedium, color = accent)
+        h.viewpoints.chunked(3).forEachIndexed { index, viewpoints ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (vp in viewpoints) {
+                    StudioButton(if (h.activeViewpointId == vp.id) "· ${vp.label}" else vp.label, Modifier.weight(1f)) {
+                        OilPaintApp.selectViewpoint(vp)
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .background(guideBg, RoundedCornerShape(10.dp))
-                        .border(1.dp, border.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text(wandText, style = PicoTheme.typography.labelSmall, color = accent)
-                }
-                Button(onClick = { OilPaintApp.togglePanel(fromUi = true) }, size = ButtonDefaults.Small) {
-                    Text("纯净视野 (Y)")
-                }
+                if (index == 1) StudioButton("复位", Modifier.weight(1f)) { OilPaintApp.resetPosition() }
             }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudioButton(if (h.isFirstPerson) "退后赏画" else "走入画中", Modifier.weight(1f)) {
+                OilPaintApp.setFirstPersonMode(!h.isFirstPerson)
+            }
+            StudioButton(if (h.turnMode == TurnMode.SNAP_30) "瞬转 30°" else "平滑转向", Modifier.weight(1f)) {
+                OilPaintApp.toggleTurnMode()
+            }
+            StudioButton(if (h.airBrushEnabled) "画笔开" else "画笔关", Modifier.weight(1f)) { OilPaintApp.toggleAirBrush() }
+            StudioButton("清笔", Modifier.weight(.7f)) { OilPaintApp.clearAirStrokes() }
+        }
+        Text(h.toast.ifBlank { "右扳机挥笔   ·   左扳机双击清笔   ·   A 跳跃" },
+            style = PicoTheme.typography.bodySmall, color = SubText)
+    }
+}
 
-        // Scene switcher row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Button(
-                onClick = { OilPaintApp.requestScene(SceneId.AURORA, fromUi = true) },
-                size = ButtonDefaults.Regular,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (isAurora) "● Aurora 极光雪原" else "Aurora 极光雪原（长按 B）")
-            }
-            Button(
-                onClick = { OilPaintApp.requestScene(SceneId.AUTUMN, fromUi = true) },
-                size = ButtonDefaults.Regular,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (!isAurora) "● Autumn wood 秋日森林" else "Autumn wood 秋日森林（长按 B）")
-            }
+@Composable
+private fun StudyPanel(h: StudioHudState, accent: Color) {
+    val studio = h.activeScene == SceneId.AURORA
+    val step = h.task
+    val guide = when (step) {
+        StudyStep.GOLD -> "右扳机点画框右下金盏，松开后落笔"
+        StudyStep.TRACE -> "按住右扳机，沿亮点连成一笔再松开"
+        StudyStep.SEAL -> "到北窗看极光，再带金脊去溪桥"
+        StudyStep.FLOW -> "瞄准${h.goal}金环中心，按住右扳机，偏了可重新瞄准"
+        StudyStep.MISSED -> "叶片漂远了，向${h.goal}引流再试"
+        StudyStep.COMPLETE -> "金叶归湾，画布已留印"
+    }
+    Text("借火入画    /    ${h.progress}", style = PicoTheme.typography.labelMedium, color = accent)
+    Text(guide, style = PicoTheme.typography.bodyMedium, color = SubText)
+    Text(h.message.ifBlank { when {
+        step == StudyStep.FLOW -> "两片归湾即完成，也可直接点下方引流按钮"
+        step < StudyStep.SEAL -> "也可用下方辅助操作，青色圆钮撤销"
+        else -> "已在本机保存画作"
+    } },
+        style = PicoTheme.typography.bodySmall, color = MutedText)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val buttons = when {
+            !studio && step < StudyStep.SEAL -> emptyList()
+            studio && step >= StudyStep.SEAL && step != StudyStep.COMPLETE ->
+                listOf("去溪桥" to StudioAction.BRIDGE)
+            step == StudyStep.GOLD -> listOf("辅助蘸金" to StudioAction.GOLD)
+            step == StudyStep.TRACE -> listOf("顺向描线" to StudioAction.TRACE, "反向描线" to StudioAction.REVERSE)
+            step == StudyStep.FLOW -> listOf("引向左湾" to StudioAction.LEFT, "引向右湾" to StudioAction.RIGHT)
+            step == StudyStep.MISSED -> listOf("重试引流" to StudioAction.RETRY)
+            step == StudyStep.COMPLETE -> if (studio) listOf("再画一幅" to StudioAction.AGAIN)
+                else listOf("回画室赏画" to StudioAction.RETURN)
+            else -> listOf("开始引流" to StudioAction.BRIDGE)
         }
+        val inspect = when {
+            studio -> "斜看油彩" to StudioAction.ANGLE
+            h.activeViewpointId == "piles" -> "回到溪湾" to StudioAction.PILES
+            else -> "桥桩分流" to StudioAction.PILES
+        }
+        val views = when {
+            studio && step == StudyStep.COMPLETE ->
+                listOf("再看溪桥" to StudioAction.BRIDGE, "窗边看光" to StudioAction.WINDOW)
+            studio && step >= StudyStep.SEAL -> listOf(inspect, "窗边看光" to StudioAction.WINDOW)
+            else -> listOf(inspect)
+        }
+        (buttons + views).forEach { (label, action) ->
+            StudioButton(label, Modifier.weight(1f)) { OilPaintApp.studioAction(action) }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        StudioButton("撤销一笔", Modifier.weight(1f)) { OilPaintApp.studioAction(StudioAction.UNDO) }
+        StudioButton(if (studio) "回画架" else "回画室", Modifier.weight(1f)) { OilPaintApp.studioAction(StudioAction.RETURN) }
+        StudioButton("自由画", Modifier.weight(1f)) { OilPaintApp.studioAction(StudioAction.FREE) }
+    }
+}
 
-        // Perspective & Comfort row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(
-                onClick = { OilPaintApp.setFirstPersonMode(true) },
-                size = ButtonDefaults.Small,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (h.isFirstPerson) "● 走入画中" else "走入画中")
-            }
-            Button(
-                onClick = { OilPaintApp.setFirstPersonMode(false) },
-                size = ButtonDefaults.Small,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    if (!h.isFirstPerson) {
-                        String.format(Locale.US, "● 退后赏画 (%.1fm)", h.stepBackDistance)
-                    } else {
-                        "退后赏画 (5.3m)"
-                    },
-                )
-            }
-            Button(
-                onClick = { OilPaintApp.toggleTurnMode() },
-                size = ButtonDefaults.Small,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(h.turnMode.labelZh)
-            }
-            Button(
-                onClick = { OilPaintApp.toggleAirBrush() },
-                size = ButtonDefaults.Small,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (h.airBrushEnabled) "画笔: 开" else "画笔: 关")
-            }
-            Button(onClick = { OilPaintApp.resetPosition(fromUi = true) }, size = ButtonDefaults.Small) {
-                Text("复位")
-            }
-        }
-
-        // Curated scenic landmarks bar (also cycled blindly via X button)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("精选地标机位（左手 X 键轮切 / 射线直达）", style = PicoTheme.typography.labelMedium, color = accent)
-            if (h.activeBrushStrokes > 0) {
-                Button(onClick = { OilPaintApp.clearAirStrokes() }, size = ButtonDefaults.Small) {
-                    Text("清笔 (${h.activeBrushStrokes})")
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            h.viewpoints.forEach { vp ->
-                val active = h.activeViewpointId == vp.id
-                Button(
-                    onClick = { OilPaintApp.selectViewpoint(vp, fromUi = true) },
-                    size = ButtonDefaults.Small,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (active) "● ${vp.label}" else vp.label)
-                }
-            }
-        }
-
-        // Studio Dual-Controller Guide Card (clean 2-column Chinese keymap)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(guideBg, RoundedCornerShape(16.dp))
-                .border(1.dp, border.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("左手柄 (L)", style = PicoTheme.typography.labelLarge, color = accent)
-                Text("摇杆：头显朝向平滑漫游  ·  握把：冲刺", style = PicoTheme.typography.bodySmall, color = SubText)
-                Text("扳机：提灯/微风静赏（双击轻拂清笔）", style = PicoTheme.typography.bodySmall, color = SubText)
-                Text("X 键：轮切地标  ·  Y 键：显隐面板  ·  按杆：复位", style = PicoTheme.typography.bodySmall, color = SubText)
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("右手柄 (R)", style = PicoTheme.typography.labelLarge, color = accent)
-                Text("摇杆左右：${h.turnMode.labelZh}  ·  上下：退后赏画缩放", style = PicoTheme.typography.bodySmall, color = SubText)
-                Text(
-                    if (isAurora) "扳机/上挥：空中厚涂绘笔 + 激荡极光涟漪与星雪"
-                    else "扳机/轻挥：空中厚涂绘笔 + 卷起金秋落叶微风",
-                    style = PicoTheme.typography.bodySmall,
-                    color = SubText,
-                )
-                Text("A 键：跳跃  ·  B 短按：切视角 / 长按：换画卷", style = PicoTheme.typography.bodySmall, color = SubText)
-            }
-        }
-
-        // Dedicated toast / status strip (fixed reserved height prevents layout shift!)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(26.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (h.toast.isNotEmpty()) {
-                Text(h.toast, style = PicoTheme.typography.bodyMedium, color = accent)
-            } else {
-                Text(
-                    if (h.leftConnected || h.rightConnected) {
-                        "双手柄就绪 · 按 Y 收起面板即可 100% 纯净赏画，随时挥笔互动"
-                    } else {
-                        "等待手柄唤醒 · 支持眼手捏合或手柄射线直接操作面板"
-                    },
-                    style = PicoTheme.typography.bodySmall,
-                    color = MutedText,
-                )
-            }
-        }
+@Composable
+private fun StudioButton(label: String, modifier: Modifier, click: () -> Unit) {
+    Button(onClick = click, size = ButtonDefaults.Small, modifier = modifier) {
+        Text(label, style = PicoTheme.typography.labelMedium)
     }
 }
 

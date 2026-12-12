@@ -1,4 +1,6 @@
-// Deterministic 1:1 procedural world, geometry, and ultra-HD texture generator
+// Portions adapted from Noniv/abyssal-garden (MIT).
+// Copyright (c) 2026 Maksymilian Dendura. See app/src/main/assets/THIRD_PARTY_NOTICES.txt.
+// Procedural world, geometry, and texture generator
 // for Abyssal Garden (PICO Space Pro).
 // Build & run: clang++ -O3 -std=c++20 -pthread tools/gen_abyssal.cpp -lz -o /tmp/gen_abyssal && /tmp/gen_abyssal app/src/main/assets/abyssal
 
@@ -353,6 +355,8 @@ struct MeshOut {
     uint32_t flags = 0; // 0: 48B (P,N,C,UV0), 1: 56B (+UV1), 3: 72B (+UV1+UV2f4)
     std::vector<float> verts;
     std::vector<uint32_t> indices;
+    // Coverage only. Never uploaded or included in the simplifier.
+    std::vector<V3> boundsPoints;
 
     int strideFloats() const { return flags == 0 ? 12 : (flags == 1 ? 14 : 18); }
     uint32_t vertCount() const { return (uint32_t)(verts.size() / strideFloats()); }
@@ -374,33 +378,112 @@ struct MeshOut {
         tri(a, b, c); tri(a, c, d);
     }
 
+    // Concatenated ABYM records share an asset. Version 2 stores local 16-bit
+    // indices. Flag 4 marks a distant companion to the preceding near mesh.
     void save(const fs::path& path, float padExtent = 0.2f) const {
+        std::ofstream f(path, std::ios::binary);
+        write(f, padExtent);
+    }
+    void write(std::ofstream& f, float padExtent, bool distant = false) const {
         V3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
         int sf = strideFloats();
         uint32_t vc = vertCount();
-        for (uint32_t i = 0; i < vc; ++i) {
-            float x = verts[i * sf], y = verts[i * sf + 1], z = verts[i * sf + 2];
+        auto include = [&](float x, float y, float z) {
             mn.x = std::min(mn.x, x); mn.y = std::min(mn.y, y); mn.z = std::min(mn.z, z);
             mx.x = std::max(mx.x, x); mx.y = std::max(mx.y, y); mx.z = std::max(mx.z, z);
-        }
+        };
+        for (uint32_t i = 0; i < vc; ++i)
+            include(verts[i * sf], verts[i * sf + 1], verts[i * sf + 2]);
+        for (auto p : boundsPoints) include(p.x, p.y, p.z);
         if (vc == 0) { mn = {-1, -1, -1}; mx = {1, 1, 1}; }
         V3 center{(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
         V3 half{std::max((mx.x - mn.x) * 0.5f + padExtent, 0.1f),
                 std::max((mx.y - mn.y) * 0.5f + padExtent, 0.1f),
                 std::max((mx.z - mn.z) * 0.5f + padExtent, 0.1f)};
-        std::ofstream f(path, std::ios::binary);
         const char magic[4] = {'A', 'B', 'Y', 'M'};
-        uint32_t version = 1;
+        uint32_t version = vc < 65536 ? 2 : 1;
+        uint32_t layout = flags | (distant ? 4 : 0);
         uint32_t ic = (uint32_t)indices.size();
         f.write(magic, 4);
         f.write(reinterpret_cast<const char*>(&version), 4);
-        f.write(reinterpret_cast<const char*>(&flags), 4);
+        f.write(reinterpret_cast<const char*>(&layout), 4);
         f.write(reinterpret_cast<const char*>(&vc), 4);
         f.write(reinterpret_cast<const char*>(&ic), 4);
         f.write(reinterpret_cast<const char*>(&center), 12);
         f.write(reinterpret_cast<const char*>(&half), 12);
         f.write(reinterpret_cast<const char*>(verts.data()), (std::streamsize)(verts.size() * sizeof(float)));
-        f.write(reinterpret_cast<const char*>(indices.data()), (std::streamsize)(indices.size() * sizeof(uint32_t)));
+        if (version == 2) {
+            std::vector<uint16_t> small(indices.begin(), indices.end());
+            f.write(reinterpret_cast<const char*>(small.data()), ic * 2);
+        } else {
+            f.write(reinterpret_cast<const char*>(indices.data()), ic * 4);
+        }
+        if (!f) throw std::runtime_error("Cannot write mesh");
+    }
+
+    // Preserve shared tile edges. Smoothly varying terrain can merge within
+    // one coarse cell, but cliffs keep separate normals. For small props never
+    // merge across the material ID or across a shared tile edge.
+    void writeLevels(std::ofstream& stream, float pad, float step, bool bed = false, float width = 0) const {
+        write(stream, pad);
+        if (step == 0 || indices.size() < 4200) return;
+        MeshOut far;
+        far.flags = flags;
+        int stride = strideFloats();
+        std::unordered_map<uint64_t, uint32_t> ids;
+        std::vector<uint32_t> map;
+        for (uint32_t i = 0; i < vertCount(); ++i) {
+            auto p = verts.data() + i * stride;
+            auto bin = [&](float x) { return uint64_t(8192 + int(std::floor(x/step))); };
+            auto atEdge = [](float x) { return std::fabs(std::fabs(x)-64.0f) < 3.7f; };
+            auto mat = uint64_t(std::round(p[6] * 12));
+            uint64_t key = bin(p[0]) | (bin(p[1]) << 14) | (bin(p[2]) << 28) | (mat << 42);
+            auto margin = [width](float x) { return width*0.5f - std::fabs(std::remainder(x,width)); };
+            if (bed ? (atEdge(p[0]) || atEdge(p[2]) || p[4] < 0.65f)
+                    : (width > 0 && std::min(margin(p[0]), margin(p[2])) < 2.0f))
+                key = (1ull << 63) | i;
+            auto [it, added] = ids.emplace(key, far.vertCount());
+            if (added) far.verts.insert(far.verts.end(), p, p + stride);
+            map.push_back(it->second);
+        }
+        for (size_t i = 0; i < indices.size(); i += 3) {
+            auto a = map[indices[i]], b = map[indices[i+1]], c = map[indices[i+2]];
+            if (a != b && b != c && c != a) far.tri(a,b,c);
+        }
+        if (!far.indices.empty() && far.indices.size() * 5 < indices.size() * 4)
+            far.write(stream, pad, true);
+    }
+
+    // Static geometry remains in garden space. Split triangles once, copying
+    // boundary vertices verbatim to avoid cracks or shading seams.
+    void cells(const fs::path& path, float pad, float width, float step = 0) const {
+        struct Cell {
+            MeshOut mesh;
+            std::unordered_map<uint32_t, uint32_t> ids;
+        };
+        std::map<std::pair<int,int>, Cell> tiles;
+        int stride = strideFloats();
+        for (size_t i = 0; i < indices.size(); i += 3) {
+            auto p = verts.data() + indices[i] * stride;
+            auto& tile = tiles[{std::floor(p[0] / width + 0.5f), std::floor(p[2] / width + 0.5f)}];
+            auto& m = tile.mesh;
+            m.flags = flags;
+            for (int k = 0; k < 3; ++k) {
+                auto id = indices[i+k];
+                auto [it, added] = tile.ids.emplace(id, m.vertCount());
+                if (added) {
+                    auto v = verts.begin() + id * stride;
+                    m.verts.insert(m.verts.end(), v, v + stride);
+                }
+                m.indices.push_back(it->second);
+            }
+        }
+        for (auto p : boundsPoints) {
+            auto cell = tiles.find({std::floor(p.x / width + 0.5f), std::floor(p.z / width + 0.5f)});
+            if (cell != tiles.end()) cell->second.mesh.boundsPoints.push_back(p);
+        }
+        std::ofstream stream(path, std::ios::binary);
+        for (auto& [key, tile] : tiles) tile.mesh.writeLevels(stream, pad, step, false, width);
     }
 };
 
@@ -629,7 +712,7 @@ static void generateDetail2048(const fs::path& outPath) {
     const int N = 2048;
     std::vector<float> hmap((size_t)N * N);
     std::vector<uint8_t> rgba((size_t)N * N * 4);
-    int nThreads = std::max(1u, std::thread::hardware_concurrency());
+    int nThreads = 1;
     std::vector<std::thread> workers;
     for (int t = 0; t < nThreads; ++t) {
         workers.emplace_back([&, t]() {
@@ -690,7 +773,7 @@ static void generateCaustics1024(const fs::path& outPath) {
         {1,2,1},{-2,1,0.9f},{3,1,0.6f},{1,-4,0.5f},{4,3,0.4f},
         {-3,5,0.32f},{6,-2,0.28f},{5,7,0.2f},{-8,3,0.18f},{2,11,0.14f}
     };
-    int nThreads = std::max(1u, std::thread::hardware_concurrency());
+    int nThreads = 1;
     std::vector<std::thread> workers;
     for (int t = 0; t < nThreads; ++t) {
         workers.emplace_back([&, t]() {
@@ -734,7 +817,7 @@ static void generateCaustics1024(const fs::path& outPath) {
 static void generateLeviathan2048(const fs::path& outPath) {
     const int N = 2048;
     std::vector<uint8_t> rgba((size_t)N * N * 4);
-    int nThreads = std::max(1u, std::thread::hardware_concurrency());
+    int nThreads = 1;
     std::vector<std::thread> workers;
     for (int t = 0; t < nThreads; ++t) {
         workers.emplace_back([&, t]() {
@@ -800,7 +883,19 @@ static void generateLeviathan2048(const fs::path& outPath) {
                     float dorsalLine = (1.0f - ss(0.003f, 0.024f, uSym + std::fabs(wx) * 0.3f)) * ss(0.04f, 0.14f, v) * ss(0.94f, 0.78f, v);
                     float cheekCurve = 0.43f + 0.08f * std::sin((v - 0.12f) * 18.0f) + wx * 0.8f;
                     float browArc = (1.0f - ss(0.003f, 0.018f, std::fabs(uSym - cheekCurve))) * ss(0.08f, 0.14f, v) * ss(0.27f, 0.18f, v) * 0.92f;
-                    float eyeCore = (1.0f - ss(0.004f, 0.015f, len2((uSym - 0.44f) * 1.4f, (v - 0.165f) * 2.5f))) * 0.95f;
+                    // UV length along the body is 0.84. Bake matching eyes,
+                    // lids, reflected fleck and curved jaw into the same map.
+                    float dx = (v-.157f)*31.f, dy = (uSym-.48f)*4.95f;
+                    float eye = len2(dx*.83f,dy*1.16f);
+                    float iris = ss(.069f,.095f,eye) * ss(.141f,.109f,eye);
+                    float fleck = ss(.036f,.018f,len2(dx+.045f,dy+.039f));
+                    float eyeCore = iris*.63f + fleck;
+                    float lid = ss(.047f,.016f,std::fabs(eye-.17f));
+                    float muzzle = .535f + .038f*std::sin(21.f*v);
+                    float lip = ss(.010f,.003f,std::fabs(uSym-muzzle))*ss(.18f,.131f,v);
+                    skin = lerpf(skin,.055f,ss(.15f,.12f,eye));
+                    skin = lerpf(skin,.016f,lip);
+                    bumpH = clampf(bumpH+.29f*lid-.33f*lip,0,1);
 
                     // Radiating fan veins across tail flukes (v in [0.80..1.0])
                     float flukeMask = ss(0.79f, 0.86f, v);
@@ -823,6 +918,9 @@ static void generateLeviathan2048(const fs::path& outPath) {
                                    + flukeMask * (0.35f + 0.55f * ss(0.88f, 0.99f, v))
                                    + bioVeins * 0.55f;
 
+                    float ink = std::max(lip,ss(.18f,.145f,eye));
+                    bioVeins = lerpf(bioVeins,eyeCore,ink);
+                    softHalo = lerpf(softHalo,eyeCore*.45f,ink);
                     size_t o = ((size_t)y * N + x) * 4;
                     rgba[o + 0] = (uint8_t)std::lround(clampf(skin, 0.0f, 1.0f) * 255.0f);
                     rgba[o + 1] = (uint8_t)std::lround(bumpH * 255.0f);
@@ -966,7 +1064,7 @@ static RawGeo makeBranchCoral(int fanType, int maxDepth = 3, int tubeSegs = 6) {
 static RawGeo makeTubeCoral() {
     Rng rng; rng.seed(210);
     RawGeo g;
-    const int segs = 12;
+    const int segs = 16;
     const int steps = 6;
     // Shared organic rock-embedded pedestal base
     g.tube({{0.0f, -0.36f, 0.0f}, {0.0f, -0.14f, 0.0f}, {0.0f, 0.04f, 0.0f}},
@@ -1147,16 +1245,20 @@ static MeshOut makeShipwreck() {
     for (float i = -e + 0.7f; i < e - 0.3f; i += 0.8f) {
         float S = rng.next() < 0.1f ? rng.range(-0.9f, -0.2f) : -PI * 0.5f;
         float v = rng.next() < 0.1f ? rng.range(0.2f, 0.9f) : PI * 0.5f;
+        // An open side doorway facing the sanctuary. Keep the lower rib.
+        if (std::fabs(i) < 1.65f) v = std::min(v, 0.67f);
         std::vector<V3> rib;
         for (int q = 0; q <= 16; ++q) rib.push_back(hullPt(i, lerpf(S, v, q / 16.0f)));
         g.sweep(rib, [](int) { return 0.24f; }, [](int) { return 0.3f; }, hullUp);
     }
 
     // Hull breaches & planking
+    const size_t plankingStart = g.pos.size();
     float bx = rng.range(-6.0f, 2.0f), bh = rng.next() < 0.5f ? 1.0f : -1.0f;
     float holes[4][4] = {{bx, bh * 0.8f, 3.2f, 0.42f}, {7, -bh * 0.95f, 2.4f, 0.34f},
                          {12, bh * 0.5f, 1.7f, 0.28f}, {-11, -bh * 0.55f, 2.1f, 0.3f}};
     auto isHole = [&](float i, float s) {
+        if (std::fabs(i) < 1.72f && s > 0.67f) return true;
         for (const auto& h : holes) {
             float a = (i - h[0]) / h[2], b = (s - h[1]) / h[3];
             if (a * a + b * b < 1.0f + 0.45f * std::sin(i * 3.1f + s * 9.0f)) return true;
@@ -1182,6 +1284,7 @@ static MeshOut makeShipwreck() {
             prev = cur; hasPrev = true;
         }
     }
+    const size_t plankingEnd = g.pos.size();
     // Gunwales & stern castle walls
     for (float side : {-1.0f, 1.0f}) {
         std::vector<V3> rail;
@@ -1222,11 +1325,392 @@ static MeshOut makeShipwreck() {
     g.sweep({{-3, -r + 0.6f, 0}, {-3.2f, 1, 0.2f}, {-3.9f, 6, 1}, {-5.2f, 9.5f, 2.6f}}, [](int i) { return 0.74f - i * 0.1f; }, [](int i) { return 0.74f - i * 0.1f; }, [](V3, int) -> V3 { return {1, 0, 0}; });
     g.sweep({{e + 1.4f, 2.6f, 0}, {e + 8.0f, 5.2f, 0.2f}}, [](int) { return 0.34f; }, [](int) { return 0.34f; }, upY);
 
+    // 2.9 m clear width, 3.3 m tall, with a sill, lintel and plank floor.
+    auto alongX = [&](float y, float z, float width, float height) {
+        g.sweep({{-1.75f, y, z}, {1.75f, y, z}}, [=](int){ return width; }, [=](int){ return height; }, upY);
+    };
+    for (float x : {-1.62f, 1.62f}) {
+        g.sweep({{x, -4.3f, 4.6f}, {x, -2.4f, 5.4f}, {x, -0.4f, 5.74f}},
+                [](int){return 0.28f;}, [](int){return 0.32f;}, [](V3,int)->V3{return {1,0,0};});
+    }
+    alongX(-0.55f, 5.74f, 0.32f, 0.28f);
+    alongX(-4.1f, 4.68f, 0.34f, 0.24f);
+    for (int i = 0; i < 15; ++i) alongX(-4.12f, -1.95f + 0.45f*i, 0.455f, 0.12f);
+    // Timber bulkheads and lantern supports. The unbroken sill gives the
+    // player a visible and collidable reference for the room's true size.
+    // Planks overlap by 12 mm, with staggered faces to avoid coplanar flicker.
+    const size_t boardsStart = g.pos.size();
+    for (int k = 0; k < 7; k++) {
+        float y = -3.85f + k*0.53f;
+        float depth = 0.17f + (k%2)*0.012f;
+        if (k==5) {
+            for (V2 span : {V2{-1.75f,-1.19f},V2{-.65f,.65f},V2{1.19f,1.75f}})
+                g.sweep({{span.x,y,-1.94f},{span.y,y,-1.94f}},
+                        [=](int){return depth;},[](int){return .542f;},upY);
+        } else alongX(y, -1.94f, depth, 0.542f);
+        for (float x : {-1.79f, 1.79f}) {
+            auto start = g.pos.size();
+            // Open upper side lights beside the hatch, retaining a solid
+            // sill, the upper beam, and the corner posts.
+            float end = (k>=3 && k<=5) ? 1.56f : 4.63f;
+            g.sweep({{x,y,-2.01f},{x,y,end}}, [=](int){return depth;}, [](int){return 0.542f;}, upY);
+            std::fill(g.aux.begin()+start,g.aux.end(),0.62f);
+        }
+    }
+    const size_t boardsEnd = g.pos.size();
+    for (float x : {-1.62f,1.62f}) for (float z : {-1.76f,1.52f,4.58f}) {
+        g.sweep({{x,-4.16f,z},{x,-0.35f,z}}, [](int){return 0.18f;}, [](int){return 0.23f;},
+                [](V3,int)->V3{return {1,0,0};});
+    }
+    const size_t postsEnd = g.pos.size();
+    alongX(-2.99f,-1.43f,0.92f,0.16f);
+    alongX(-1.54f,-1.48f,0.85f,0.15f);
+    // Bolted shelf tabs under the two marker lamps on the inclined posts.
+    for (float x : {-1.62f,1.62f})
+        g.sweep({{x-.213f,-1.678f,5.77f},{x+.213f,-1.678f,5.77f}},
+                [](int){return .62f;}, [](int){return .077f;}, upY);
     auto norms = g.computeNormals();
     MeshOut out; out.flags = 0;
-    for (size_t i = 0; i < g.pos.size(); ++i)
-        out.addVert(g.pos[i], norms[i], {3.0f / 12.0f, 0.5f, 0.90f, 0.85f}, {1.0f, 0.0f});
+    for (size_t i = 0; i < g.pos.size(); ++i) {
+        V3 p = g.pos[i];
+        // Grain runs with the beam, not the world. UV0.y stays zero on
+        // static timbers. Vertex colour G selects longitudinal X, Z or Y.
+        bool board = i >= boardsStart && i < boardsEnd;
+        bool side = board && g.aux[i] == 0.62f;
+        bool upright = i >= boardsEnd && i < postsEnd;
+        float grain = upright ? 0.93f : side ? 0.62f : (i>=plankingStart && i<plankingEnd ? 0.38f : 0.12f);
+        float occlusion = board ? 0.76f : 0.90f;
+        out.addVert(p, norms[i], {3.0f/12,grain,occlusion,board ? 0.44f : 0.85f}, {1.0f,0.0f});
+    }
     out.indices = std::move(g.idx);
+
+    // Reuse the inner skin budget for milled stock, scarf joints and wet seams.
+    const V4 verdigris{4.f/12,.043f,.225f,.48f},iron{7.f/12,.98f,.31f,.18f};
+    const V4 gold{7.f/12,.075f,.54f,.86f};
+    auto hexHead=[&](V3 p,V3 n,V3 tangent,float r,float shift) {
+        V3 up=cross3(n,tangent);
+        auto ring=[&](float ra,float rb,float ha,float hb,V4 tint,float bevel) {
+            int first=out.vertCount();
+            for(int k=0;k<6;k++){
+                float a=TAU*k/6+shift;
+                V3 u=tangent*std::cos(a)+up*std::sin(a);
+                out.addVert(p+u*(r*ra)+n*(r*ha),norm3(n+u*bevel),tint,{1,0});
+                out.addVert(p+u*(r*rb)+n*(r*hb),norm3(n+u*(bevel*.62f)),tint,{1,0});
+                int i=first+2*k,j=first+2*((k+1)%6);
+                out.quad(i,j,j+1,i+1);
+            }
+            return first;
+        };
+        ring(1.34f,.68f,-.09f,.15f,iron,.45f);
+        uint32_t h=ring(.86f,.61f,.13f,.49f,gold,1.8f)+1;
+        for(int k=1;k<=4;k++)out.tri(h,h+2*k,h+2*k+2);
+    };
+    // Back, sides and shelf lips share the original wood material. The
+    // two extra samples on each axis describe a 14 mm bevel at each edge.
+    enum Board { LIP, BACK, SIDE };
+    auto oak=[&](V3 origin,V3 face,V3 along,float length,float height,int nx,int ny,Board pattern,float grainCode) {
+        V3 up=cross3(face,along);
+        float seed=h31({origin.x*2,origin.y*3,origin.z*4})*80;
+        float knot=(.12f+.77f*fractf(seed))*length;
+        auto first=out.vertCount();
+        for(int j=0;j<=ny;j++)for(int i=0;i<=nx;i++) {
+            auto edge=[](int i,int nx,float length){
+                if (!i) return 0.f;
+                if (i==nx) return length;
+                return .014f+(length-.028f)*float(i-1)/(nx-2);
+            };
+            float u=edge(i,nx,length),v=edge(j,ny,height);
+            bool end=!i||i==nx,lip=!j||j==ny;
+            float hew=fbm_wgsl({u*4,v*22,seed},3);
+            float aged=vn_wgsl({u*3,v*3,seed});
+            float wet=ss(.47f,.73f,fbm_wgsl({u*8+v*.55f,v*.9f,seed},3))*(.33f+.67f*v/height);
+            float scar=std::exp(-std::pow((u-knot)*4.f,2.f)-std::pow((v-height*.54f)*9.f,2.f));
+            float slash=std::pow(std::max(0.f,std::cos(v*125.f+u*2+scar*4+hew+seed)),6.f);
+            float line=std::sin(123*v+.5f*u+seed+9*scar+hew);
+            float tone=.637f+.38f*aged+.48f*(hew-.5f)+.087f*line-.21f*slash-.25f*wet-.26f*scar;
+            if(pattern==BACK) {
+                V3 q=origin+along*u+up*v;
+                float rad=len2(std::fabs(q.x)-.92f,q.y+1.2f);
+                tone*=.45f+.55f*ss(.257f,.32f,rad);
+                tone*=.70f+.30f*ss(.055f,.23f,std::fabs(q.y+1.54f));
+            }
+            if(pattern==SIDE)tone*=.70f+.30f*ss(0,.36f,u);
+            float bevel=(end||lip)?0.f:.012f+.003f*hew;
+            if(end||lip)tone=.10f;
+            else if (i==1||j==1||i==nx-1||j==ny-1)tone+=.18f;
+            float ao=clampf(tone,.105f,1.f);
+            float sky=pattern==SIDE?.66f+.21f*aged:.31f+.24f*aged;
+            V3 n=norm3(face+up*((lip?(j?.93f:-.80f):.26f*line)+.23f*(hew-.51f)) +along*(end?(i?.95f:-.95f):.25f*(aged-.49f)));
+            V3 pt=origin+along*u+up*(v+std::sin(PI*v/height)*(.024f*(hew-.5f)+.025f*scar))+face*bevel;
+            out.addVert(pt,n,{3.f/12,grainCode,ao,sky},{1,0});
+            if(i&&j){int l=first+j*(nx+1)+i;out.quad(l-nx-2,l-nx-1,l,l-1);}
+        }
+        auto rivet=[&](float u,float v){
+            hexHead(origin+along*u+up*v+face*.014f,face,along,.017f,2*seed);
+        };
+        auto fasten=[&](float u){
+            if (height<.2f) rivet(u,.5f*height);
+            else for (float v : {height*.21f,height*.8f}) rivet(u,v);
+        };
+        if (pattern==SIDE) fasten(.078f);
+        else if (length>.34f) for(float u : {.047f,length-.047f}) fasten(u);
+    };
+    for(int k=0;k<7;k++){
+        float bottom=-3.85f+.53f*k-.262f;
+        auto plank=[&](float x,float r) {
+            oak({x,bottom,-1.853f+.006f*(k%2)},{0,0,1},{1,0,0},r-x,.524f,4+int((r-x)*8),14,BACK,.12f);
+        };
+        if(k==5){plank(-1.75f,-1.19f);plank(-.65f,.65f);plank(1.19f,1.75f);}
+        else {
+            float cut=(k%2?.78f:-.56f)+.27f*std::sin(6.66f*k);
+            plank(-1.75f,cut-.002f);plank(cut+.002f,1.75f);
+        }
+        // Two pairs of cleats on each side plank beside the console.
+        if(k>=2&&k<=4)for(float sign:{-1.f,1.f}){
+            float x=sign*(1.702f-.006f*(k%2));
+            for(float z:{-.92f,.65f}){
+                oak({x,bottom,z-sign*.078f},{-sign,0,0},{0,0,sign},.156f,.524f,6,7,SIDE,.62f);
+            }
+        }
+    }
+    for(float y:{-1.54f,-2.99f}) {
+        float front=y>-2?-1.053f:-.968f;
+        oak({-1.74f,y-.073f,front},{0,0,1},{1,0,0},3.48f,.146f,43,6,LIP,.12f);
+        for (float x:{-1.48f,-.69f,.69f,1.48f})hexHead({x,y,front+.014f},{0,0,1},{1,0,0},.031f,x*.9f);
+    }
+
+    // True openings in plank 5, backed by inset blue deadlights. The
+    // matched outer square closes the timber around the round bore.
+    const V4 brass{7.f/12,.075f,.54f,.65f};
+    const V4 timber{3.f/12,.12f,.78f,.44f};
+    auto port = [&](float x) {
+        constexpr int sides=40;
+        auto point = [&](float r,float z,float a,bool square=false) {
+            float h=std::cos(a), v=std::sin(a);
+            if (square) r/=(std::max(std::fabs(h),std::fabs(v)));
+            return V3{x+h*r,-1.20f+v*r*(square?.271f/.27f:1.f),z};
+        };
+        auto band = [&](float r1,float z1,float r2,float z2,V4 mat,bool square=false) {
+            auto start=out.vertCount();
+            for (int k=0;k<sides;++k) {
+                float a=TAU*k/sides;
+                auto n=norm3({(z2-z1)*std::cos(a),(z2-z1)*std::sin(a),r1-r2});
+                out.addVert(point(r1,z1,a,square),n,mat,{1,0});
+                out.addVert(point(r2,z2,a),n,mat,{1,0});
+                uint32_t i=start+2*k,j=start+2*((k+1)%sides);
+                out.quad(i,j,j+1,i+1);
+            }
+        };
+        band(.27f,-1.834f,.205f,-1.834f,timber,true);
+        band(.27f,-2.031f,.205f,-2.031f,timber,true);
+        band(.205f,-2.031f,.205f,-1.834f,timber);
+        band(.257f,-1.859f,.257f,-1.808f,brass);
+        band(.257f,-1.808f,.243f,-1.795f,brass);
+        band(.243f,-1.795f,.209f,-1.795f,verdigris);
+        band(.236f,-1.793f,.216f,-1.793f,brass);
+        band(.188f,-1.767f,.181f,-1.764f,iron);
+        band(.209f,-1.795f,.191f,-1.763f,brass);
+        band(.191f,-1.763f,.166f,-1.771f,brass);
+        band(.166f,-1.771f,.166f,-1.927f,verdigris);
+        band(.166f,-1.927f,.206f,-1.935f,brass);
+
+        // Stay on the unlit side of every note key. Use the glass response
+        // with a shallow crown, so the highlight moves when the viewer leans.
+        const V4 pane={7.f/12,.899f,.65f,.84f};
+        auto mid=out.addVert({x,-1.2f,-1.865f},{0,.277f,.96f},pane,{1,0});
+        for(int j=1;j<=5;j++) for(int k=0;k<sides;k++){
+            float a=TAU*k/sides;
+            float u=j*.2f;
+            auto p=point(.17f*u,-1.865f-.029f*u*u,a);
+            float r=u*std::cos(a),v=u*std::sin(a);
+            V3 n=norm3({r*.86f,.27f+v*1.2f+.065f*std::sin(16*r+3*v),1.f-u*u*.73f});
+            auto i=out.addVert(p,n,pane,{1,0});
+            auto b=mid+1+(j-1)*sides+((k+1)%sides);
+            if(j==1)out.tri(mid,i,b);
+            else out.quad(i-sides,i,b,b-sides);
+        }
+        for (int k=0;k<sides;k+=5){
+            float a=TAU*k/sides;
+            hexHead(point(.226f,-1.790f,a),{0,0,1},{1,0,0},.020f,a);
+        }
+        RawGeo studs;
+        for (float a : {0.f,PI*.5f})
+            studs.tube({point(.177f,-1.81f,a),point(.177f,-1.81f,a+PI)},
+                [](int){return .008f;},8,true,[](int){return 1.f;});
+        auto normals=studs.computeNormals();
+        auto offset=out.vertCount();
+        for (size_t i=0;i<studs.pos.size();++i)
+            out.addVert(studs.pos[i],normals[i],brass,{1,0});
+        for (auto i : studs.idx) out.indices.push_back(i+offset);
+    };
+    for (float x : {-.92f,.92f}) port(x);
+
+    // The swimmer arrives looking obliquely across the hatch. Frame both
+    // sightlines with live coral on the sill. Material 5 shares the reef's
+    // positive song response, including after the player swims away.
+    auto attach = [&](const RawGeo& patch, float material, float hue) {
+        auto offset=out.vertCount();
+        auto ns=patch.computeNormals();
+        for (size_t i=0;i<patch.pos.size();++i)
+            out.addVert(patch.pos[i],ns[i],{material/12.f,hue,patch.aux[i],.61f},{1,0});
+        for (auto i:patch.idx) out.indices.push_back(offset+i);
+    };
+    for (float side : {-1.f,1.f}) {
+        RawGeo rails;
+        for (float z : {2.28f,3.04f,3.80f})
+            rails.tube({{side*1.745f,-2.56f,z},{side*1.745f,-.90f,z}},
+                [](int){return .035f;},8,true,[](int){return .51f;});
+        attach(rails,7,.075f);
+        // A shaded, calcified skeleton supports a thin living mantle at
+        // its tips. Only the polyps respond at full song brightness.
+        RawGeo skeleton, mantle, tips;
+        for (int i=0;i<6;++i) {
+            const float x0=1.67f, z0=1.98f+.47f*i;
+            const float height=1.21f+.29f*std::sin(i*1.86f)+.34f*(i==5);
+            auto stalk=[&](float u) -> V3 {
+                if (i==5) {
+                    float arc=ss(0.f,.28f,u);
+                    return {side*(x0-.27f*arc+.024f*std::sin(9*u)),
+                        -2.51f+height*u, z0+.14f*std::cos(4.3f*u)*ss(.0f,.2f,u)};
+                }
+                return {side*(x0-.23f*u+.044f*std::sin(7*u+i)),
+                    -2.51f+height*u, z0+.11f*std::sin(5*u+2*i)};
+            };
+            std::vector<V3> stem;
+            for (int j=0;j<=14;++j) stem.push_back(stalk(j/14.f));
+            skeleton.tube(stem,[](int j){return .039f-.0022f*j;},8,true,
+                [](int j){return .62f+.023f*j;});
+            // Whorls of overlapping calyces above the sill.
+            if (i==5) for (int j=2;j<11;++j) {
+                const V3 bud=stem[j];
+                for (int m=0;m<8;++m) {
+                    float a=m*(TAU/8)+j*2.4f;
+                    V3 d={side*std::cos(a),0,std::sin(a)};
+                    V3 rise={0,.12f+.035f*std::sin(3*a),0};
+                    V3 end=bud+d*.086f+rise;
+                    mantle.tube({bud,bud+d*.074f+rise*.26f,end},
+                        [](int n){return .013f-.002f*n;},6,false,
+                        [](int n){return .87f+.06f*n;});
+                    tips.tube({end-rise*.35f,end,end+rise*.08f},
+                        [](int n){return n==1?.015f:.008f;},6,true,
+                        [](int n){return .25f+.125f*n;});
+                }
+            }
+            for (int j=1;j<=9;++j) {
+                const V3 node=stem[j+3];
+                const float phase=i*2.41f+j*1.36f;
+                const float reach=(.23f+.068f*std::cos(phase))*(j%2?1.f:-1.f);
+                const V3 lateral={side*.094f*std::sin(phase),0,reach};
+                std::vector<V3> branch;
+                for (int k=0;k<=6;++k) {
+                    float u=k/6.f;
+                    branch.push_back(node+lateral*std::sin(1.52f*u)+
+                        V3{0,(.19f+.052f*std::sin(phase))*u*(.4f+.6f*u),0});
+                }
+                skeleton.tube(branch,[](int k){return .018f-.0018f*k;},7,true,
+                    [](int k){return .82f+.029f*k;});
+                for (int k=2;k<=6;k+=2) {
+                    V3 p=branch[k];
+                    float a=phase+k*2.46f;
+                    V3 bend={side*.066f*std::cos(a),0,.061f*std::sin(a)};
+                    V3 rise={0,.12f+.046f*std::sin(1.8f*a),0};
+                    V3 end=p+bend+rise;
+                    mantle.tube({p,p+bend*.48f+rise*.18f,p+bend*.86f+rise*.59f,end},
+                        [](int n){return .0086f-.0012f*n;},5,false,
+                        [](int n){return .84f+.05f*n;});
+                    tips.tube({end-rise*.25f,end,end+rise*.07f},
+                        [](int n){return n==0?.0055f:n==2?.006f:.013f;},5,true,
+                        [](int n){return .22f+.15f*n;});
+                }
+            }
+        }
+        attach(skeleton,4,.166f);
+        attach(mantle,4,.229f);
+        attach(tips,5,.177f);
+    }
+
+    // Lathed copper foot, stepped cap, enamel barrel and six protective
+    // stays. The two thin inlays are separate bands for the pitch cues.
+    auto lantern = [&](V3 origin, float scale, float id) {
+        constexpr int slices = 24;
+        auto point = [&](float r, float y, float a) {
+            return origin + V3{r*std::cos(a),y,r*std::sin(a)}*scale;
+        };
+        auto profile = [&](std::initializer_list<V2> points, float surface) {
+            auto prev = *points.begin();
+            for (auto it = points.begin()+1; it != points.end(); ++it) {
+                auto next = *it;
+                uint32_t base = out.vertCount();
+                for (int k=0; k<slices; ++k) {
+                    float a = k * TAU/slices;
+                    V3 n = norm3({(next.y-prev.y)*std::cos(a),prev.x-next.x,(next.y-prev.y)*std::sin(a)});
+                    for (auto h : {prev,next}) {
+                        // Preserve the entrance lamps and the single/double
+                        // pitch inlays exactly. Shape highlights on the case.
+                        if(id<.15f||surface>.75f){
+                            out.addVert(point(h.x,h.y,a),n,{7.f/12,id,surface,.68f},{1,0});continue;
+                        }
+                        float wear=fbm_wgsl({3*std::cos(a),h.y*7,3*std::sin(a)+id},3);
+                        V4 tag={7.f/12,id,surface,.39f+wear*.56f};
+                        auto normal=n;
+                        if(surface==.55f){
+                            normal=norm3(n+V3{.23f*std::sin(7*a),.51f*(wear-.5f),.08f*std::cos(8*a)});
+                            if (std::fabs(h.y)>.4f && std::fabs(h.y)<.45f) tag.w=.12f;
+                        }else if(surface==.66f){
+                            float roll=std::pow(std::max(0.f,std::cos(9*a-.65f)),12.f);
+                            float shoulder=ss(.18f,.38f,h.y);
+                            normal=norm3(n+V3{.16f*std::sin(9*a),.15f+1.25f*roll+1.05f*shoulder+.17f*(wear-.5f),0});
+                        }else if(surface<.1f){
+                            tag=surface<.04f?iron:verdigris;
+                        }
+                        out.addVert(point(h.x,h.y,a),normal,tag,{1,0});
+                    }
+                    int i = base + 2*k, j = base + 2*((k+1)%slices);
+                    out.quad(i,i+1,j+1,j);
+                }
+                prev = next;
+            }
+        };
+        profile({{0,-.67f},{.36f,-.67f},{.39f,-.63f},{.39f,-.56f},{.30f,-.51f},
+                 {.25f,-.45f},{.32f,-.41f},{.32f,-.37f},{.27f,-.34f}},0.55f);
+        profile({{.27f,-.34f},{.287f,-.16f},{.287f,.19f},{.268f,.36f}},0.66f);
+        profile({{.268f,.36f},{.32f,.39f},{.32f,.44f},{.26f,.48f},{.175f,.53f},
+                 {.175f,.57f},{.07f,.59f},{.07f,.64f},{0,.64f}},0.55f);
+        // Lower single stripe for bass. Upper double stripe for treble.
+        for (float y : {-0.18f,0.11f,0.21f}) {
+            float w = y < 0 ? .046f : .026f;
+            profile({{.27f,y-w},{.297f,y-w},{.297f,y+w},{.27f,y+w}},y<0 ? .81f : .97f);
+        }
+        if(id>.15f) {
+            profile({{.389f,-.612f},{.391f,-.608f},{.391f,-.578f},{.389f,-.572f}},.05f);
+            profile({{.293f,-.498f},{.272f,-.477f}},.02f);
+            profile({{.317f,-.406f},{.322f,-.394f}},.05f);
+            profile({{.321f,.398f},{.321f,.417f}},.02f);
+            profile({{.264f,.485f},{.246f,.494f}},.05f);
+            for(int j=0;j<12;j++){
+                float a=TAU*(j+.5f)/12;
+                V3 n={std::cos(a),0,std::sin(a)};
+                V3 side={std::sin(a),0,-std::cos(a)};
+                hexHead(point(.39f,-.591f,a),n,side,.014f,a);
+                if(j%2)hexHead(point(.32f,.424f,a),n,side,.013f,a);
+            }
+        }
+        RawGeo bars;
+        for (int k=0;k<6;++k) {
+            float a=(k+.5f)*TAU/6;
+            bars.tube({point(.295f,-.39f,a),point(.321f,-.2f,a),point(.321f,.19f,a),point(.296f,.42f,a)},
+                      [=](int){return .021f*scale;},6,true,[](int){return 1.f;});
+        }
+        auto normals = bars.computeNormals();
+        auto offset = out.vertCount();
+        for (size_t i=0; i<bars.pos.size(); ++i)
+            out.addVert(bars.pos[i],normals[i],{7.f/12,id,.55f,.78f},{1.f,0.f});
+        for (auto i : bars.idx) out.indices.push_back(i+offset);
+    };
+    for (int i=-1; i<=1; ++i) lantern({i*1.12f,-2.25f,-1.38f},1.f,0.5f+i*0.25f);
+    for (float x : {-1.62f,1.62f}) {
+        lantern({x,-1.34f,5.87f},0.46f,0.075f);
+    }
 
     // Mysterious ethereal cabin glow portals, ancient stern lantern & draped catenary rigging cables (mat = 7/12)
     RawGeo extras;
@@ -1296,7 +1780,7 @@ static MeshOut makeShipwreck() {
     auto extraNorms = extras.computeNormals();
     uint32_t exBase = out.vertCount();
     for (size_t i = 0; i < extras.pos.size(); ++i) {
-        out.addVert(extras.pos[i], extraNorms[i], {7.0f / 12.0f, 0.45f, clampf(extras.aux[i], 0.08f, 1.0f), 0.90f}, {1.0f, 0.0f});
+        out.addVert(extras.pos[i], extraNorms[i], {7.0f / 12.0f, 1.0f, clampf(extras.aux[i], 0.08f, 1.0f), 0.90f}, {1.0f, 0.0f});
     }
     for (uint32_t id : extras.idx) out.indices.push_back(exBase + id);
     return out;
@@ -1321,23 +1805,41 @@ static MeshOut makeLeviathan() {
     };
 
     // 1. Sculpted 28m streamlined fusiform whale torso (z = +13.5 nose -> -12.6 peduncle)
-    const int nRings = 70, nCirc = 40;
+    // Keep the old caudal stations. Extra samples are concentrated at the
+    // rostrum and at the landmarks in the existing 2048 px skin chart.
+    std::vector<float> stations, angles;
+    for (int i=0;i<80;++i) {
+        int rows=i<3 ? 5 : (i>=13 && i<17 ? 6 : 1);
+        for (int j=0;j<rows;++j) stations.push_back((i+float(j)/rows)/80);
+        int flank=std::min(i,79-i);
+        int cols=flank>=17 && flank<=22 ? 4 : 1;
+        for (int j=0;j<cols;++j) angles.push_back((i+float(j)/cols)/80);
+    }
+    const int nRings=stations.size(), nCirc=angles.size();
+    stations.push_back(1.f);
+    angles.push_back(1.f);
     std::vector<std::vector<uint32_t>> rings;
     for (int r = 0; r <= nRings; ++r) {
-        float v = (float)r / nRings; // 0 nose -> 1 caudal peduncle end
+        float v = stations[r]; // 0 nose -> 1 caudal peduncle end
         float z = lerpf(13.5f, -12.6f, v);
         float zNorm = (13.5f - z) / 28.0f;
 
         // Anatomical blue-whale width & height envelope
         float headIn = ss(0.0f, 0.24f, v);
         float tailOut = std::pow(clampf(1.0f - ss(0.26f, 0.98f, v), 0.0f, 1.0f), 0.72f);
-        float tipClose = ss(0.0f, 0.025f, v) * ss(1.0f, 0.975f, v);
+        float cap = 1.f-std::min(1.f,v/.042f);
+        float tipClose = std::sqrt(1.f-cap*cap) * ss(1.0f, 0.975f, v);
 
-        float rx = (0.14f + 2.02f * std::pow(headIn, 0.62f) * tailOut) * tipClose + 0.03f;
+        // Broad, rounded rorqual rostrum. Blend into the shoulder before
+        // the pectoral fin root without altering length or tail profile.
+        float rostrum = 1.0f - ss(.06f,.23f,v);
+        float rx = (.14f + .97f*rostrum + 2.02f*std::pow(headIn,.62f)*tailOut) * tipClose + .03f;
         float ryTop = (0.12f + 1.52f * std::pow(ss(0.0f, 0.28f, v), 0.78f) * std::pow(clampf(1.0f - ss(0.32f, 0.99f, v), 0.0f, 1.0f), 0.56f)) * tipClose + 0.03f;
         float ryBot = (0.10f + 1.96f * std::pow(ss(0.0f, 0.22f, v), 0.65f) * std::pow(clampf(1.0f - ss(0.24f, 0.96f, v), 0.0f, 1.0f), 0.85f)) * tipClose + 0.03f;
 
         // Subtle graceful spinal arch & streamlined caudal peduncle lateral compression
+        ryTop += .36f * rostrum * tipClose;
+        ryBot += .45f * rostrum * tipClose;
         float yCenter = 0.28f * std::sin(v * PI) - 0.18f * ss(0.0f, 0.16f, v) * (1.0f - ss(0.16f, 0.45f, v));
         float pedunclePinch = ss(0.66f, 0.95f, v);
         rx *= (1.0f - 0.46f * pedunclePinch);
@@ -1353,7 +1855,7 @@ static MeshOut makeLeviathan() {
 
         std::vector<uint32_t> ring(nCirc + 1);
         for (int c = 0; c <= nCirc; ++c) {
-            float u = (float)c / nCirc;
+            float u = angles[c];
             float ang = u * TAU; // 0 = dorsal top, PI/2 = right flank, PI = ventral belly
             float sa = std::sin(ang), ca = std::cos(ang);
             float ry = (ca >= 0.0f) ? ryTop : ryBot;
@@ -1361,7 +1863,9 @@ static MeshOut makeLeviathan() {
             // Broad U-shaped whale rostrum cross-section near head
             float broadness = 1.0f + 0.16f * jawLine * std::pow(std::fabs(sa), 1.4f);
             float px = sa * rx * broadness;
-            float py = yCenter + ca * ry;
+            float pleat = ss(-0.15f, -0.92f, ca) * ss(0.03f, 0.18f, v) * ss(0.60f, 0.33f, v);
+            float py = yCenter + ca * ry + 0.036f * pleat * std::cos(26 * ang);
+            px *= 1 - 0.06f * jawLine * std::exp(-120 * (ca + 0.12f) * (ca + 0.12f));
 
             // Sculpt sleek dorsal ridge crest
             float topAlign = std::pow(std::max(ca, 0.0f), 14.0f);
@@ -1372,6 +1876,20 @@ static MeshOut makeLeviathan() {
             // Gentle orbital brow bump
             float eyeSide = std::exp(-std::pow((std::fabs(std::fabs(ang - PI) - PI * 0.56f)) / 0.16f, 2.0f));
             px += (sa >= 0.0f ? 1.0f : -1.0f) * browEnv * eyeSide * 0.16f;
+
+            // In-model cornea, lid roll and lip groove. Keep every vertex
+            // on the original station so the texture and swim wave agree.
+            float flank = 2.f*std::min(u,1.f-u);
+            float chart = v*.84f;
+            float dx=(chart-.157f)*31.f, dy=(flank-.48f)*4.95f;
+            float eye=len2(dx*.83f,dy*1.16f);
+            float dome=.065f*ss(.145f,.01f,eye);
+            float rim=.042f*ss(.052f,0.f,std::fabs(eye-.17f))*(dy<0 ? 1.f:.58f);
+            float crease=.032f*ss(.024f,.002f,std::fabs(eye-.132f));
+            float lip=flank-(.535f+.038f*std::sin(21.f*chart));
+            float jaw=(.029f*ss(.028f,0,std::fabs(lip-.028f))-
+                       .046f*ss(.021f,.002f,std::fabs(lip)))*ss(.18f,.131f,chart)*tipClose;
+            px += (sa>=0 ? 1.f:-1.f)*(dome+rim-crease+jaw);
 
             float vTex = clampf(v * 0.84f, 0.0f, 0.84f);
             ring[c] = addV({px, py, z}, {u, vTex}, {0.0f, sa >= 0.0f ? 1.0f : -1.0f}, dorsalEnv * topAlign, 0.0f, zNorm);
@@ -1654,7 +2172,7 @@ static RawGeo makeGlowMushrooms(int seed) {
 }
 
 // Spiral Christmas-Tree Feather Tube Worms (mat = 9/12, calcareous tube + 3-tier spiral feathery crown)
-static RawGeo makeTubeWorms(int seed) {
+static RawGeo makeTubeWorms(int seed, int detail) {
     Rng rng; rng.seed(460 + seed * 19);
     RawGeo g;
     const int worms = 4;
@@ -1671,6 +2189,64 @@ static RawGeo makeTubeWorms(int seed) {
             {ox + lx * 0.85f, h * 0.80f, oz + lz * 0.85f},
             {ox + lx, h, oz + lz}
         };
+        if (detail > 0) {
+            // A flared tube lip with a continuous shaft up the spiral.
+            const V3 top = pts.back();
+            const V3 up{0,1,0};
+            const V3 rim = pts[2]*0.21f + top*0.79f;
+            pts.insert(pts.end()-1, rim);
+            pts.push_back(top + up*.009f);
+            pts.push_back(top + up*.10f);
+            pts.push_back(top + up*.212f);
+            const float radius[] = {.038f,.034f,.029f,.025f,.034f,.012f,.008f,.004f};
+            const float shade[] = {.39f,.703f,.773f,.68f,.838f,.83f,.86f,.96f};
+            g.tube(pts, [&](int i){return radius[i];}, 6, true, [&](int i){return shade[i];});
+            // Each radiole starts inside the tube. A curved vane curls away
+            // from the stalk and narrows again at the luminous, rounded tip.
+            const bool fine = detail == 2;
+            const int count = fine ? 45 : 36;
+            for (int i = 0; i < count; ++i) {
+                const float t = float(i)/(count-1);
+                const float ripple = std::sin(1.13f*i + .32f*w);
+                const float a = t*TAU*3.f + w*1.3f + .029f*ripple;
+                const float r = (.157f - .108f*t) * (.925f + .08f*std::sin(4.1f*i+w));
+                const float curl = std::sin(11.f*t + w*1.2f);
+                const float neck = .209f*t;
+                const float reach = .021f + .009f*ripple + .003f*t;
+                auto emit = [&](float x, float lateral, float y, float light) {
+                    const float b = a + .49f*x + .19f*curl*x*x;
+                    const float edge = r*lateral;
+                    return g.v(top.x+r*x*std::cos(b)-edge*std::sin(b),
+                        top.y+neck+y+reach*x*x+.009f*std::sin(4.0f*x-3.f*t)*x+.096f*edge*curl,
+                        top.z+r*x*std::sin(b)+edge*std::cos(b),light);
+                };
+                const auto j = emit(.02f,0,0,.815f);
+                if (fine) {
+                    emit(.395f,-.086f,-.003f,.752f);
+                    emit(.38f,.004f,.001f,.935f);
+                    emit(.388f,.09f,-.003f,.803f);
+                    emit(.722f,-.120f,.005f,.83f);
+                    emit(.744f,.009f,.011f,.985f);
+                    emit(.694f,.094f,.003f,.756f);
+                    emit(.957f,-.061f,.010f,.84f);
+                    emit(.936f,.075f,.007f,.871f);
+                    emit(1.f,0,.012f,.99f);
+                    g.tri(j,j+1,j+2);
+                    g.tri(j,j+2,j+3);
+                    g.quad(j+1,j+4,j+5,j+2);
+                    g.quad(j+2,j+5,j+6,j+3);
+                    g.tri(j+4,j+7,j+5); g.tri(j+5,j+7,j+8);
+                    g.tri(j+5,j+8,j+6); g.tri(j+7,j+9,j+8);
+                } else {
+                    emit(.64f,-.158f,.002f,.69f);
+                    emit(.60f,.15f,-.002f,.765f);
+                    emit(1.f,0,.002f,.90f);
+                    g.tri(j,j+1,j+2); g.tri(j+1,j+3,j+2);
+                }
+            }
+            continue;
+        }
+
         g.tube(pts, [](int i) { return 0.038f - i * 0.004f; }, 6, false, [](int i) { return 0.15f + i * 0.06f; });
 
         // Delicate 3-tier helical feathery radioles crown (vao = 0.72..1.00 vibrant luminous plume!)
@@ -1826,13 +2402,16 @@ static MeshOut makeManta() {
 
 // Append transformed RawGeo into MeshOut
 static void appendGeo(MeshOut& out, const RawGeo& g, const std::vector<V3>& norms,
-                      V3 pos, V4 quat, float scale, float matNorm, float seed, float skyOcc, float bobAmp = 0.0f) {
+                      V3 pos, V4 quat, float scale, float matNorm, float seed, float skyOcc,
+                      float bobAmp = 0.0f, float detailScale = 1.0f) {
     uint32_t base = out.vertCount();
     for (size_t i = 0; i < g.pos.size(); ++i) {
         V3 wp = pos + qRot(quat, g.pos[i] * scale);
         V3 wn = norm3(qRot(quat, norms[i]));
         float ao = clampf(g.aux[i], 0.05f, 1.0f);
-        out.addVert(wp, wn, {matNorm, seed, ao, skyOcc}, {1.0f, bobAmp});
+        // UV0.v may be flipped by the material graph. Only floating rocks
+        // carry non-zero heave, packed into the scale component above one.
+        out.addVert(wp, wn, {matNorm, seed, ao, skyOcc}, {detailScale + bobAmp, 0.0f});
     }
     for (uint32_t id : g.idx) out.indices.push_back(base + id);
 }
@@ -1871,12 +2450,13 @@ static void addBlade(MeshOut& out, V3 basePos, float len, float yaw, float tilt,
     for (int r = 0; r < rows; ++r) {
         // Uniform linear v spacing (eliminates old 70.7% flat-quad compression!)
         float v = (float)r / (rows - 1);
-        float wph = v * (3.2f + 4.8f * s2) + s1 * 30.0f;
+        float freq = 2.7f + 2.1f * s2;
+        float wph = v * freq + s1 * 30.0f;
         // Compound organic S-wave along blade length
-        float wv = (std::sin(wph) * 0.095f + std::sin(wph * 1.85f + 1.2f) * 0.038f) * wav;
+        float wv = (std::sin(wph) * 0.054f + std::sin(wph * 1.85f + 1.2f) * 0.012f) * wav;
         float sK = std::sin(ka * v), cK = std::cos(ka * v);
         V3 c = basePos + (d * (sK / ka) + pe * ((1.0f - cK) / ka + wv * v)) * len;
-        float sl = sK + wv + std::cos(wph) * 0.085f * wav * v * (3.2f + 4.8f * s2);
+        float sl = sK + wv + (std::cos(wph) * 0.054f + std::cos(wph * 1.85f + 1.2f) * 0.0222f) * wav * v * freq;
         V3 N = norm3(pe * cK - d * sl);
         float tw = (s1 - 0.5f) * 2.3f * v;
         V3 S = sd * std::cos(tw) + N * std::sin(tw);
@@ -1889,7 +2469,7 @@ static void addBlade(MeshOut& out, V3 basePos, float len, float yaw, float tilt,
         for (int ci = 0; ci < cols; ++ci) {
             float u = wide3 ? (ci - 1.0f) : (ci == 0 ? -1.0f : 1.0f);
             float midArch = wide3 ? ((1.0f - u * u) * width * 0.095f * std::sin(PI * v)) : 0.0f;
-            float ruf = std::sin(v * 11.0f + s2 * 30.0f) * width * 0.22f * u * std::sin(PI * v);
+            float ruf = std::sin(v * 7.0f + s2 * 30.0f) * width * 0.10f * u * std::sin(PI * v);
             V3 pt = c + S * (u * hw) + N2 * (ruf + midArch);
             V3 nrm = norm3(N2 + S * (u * (wide3 ? 0.52f : 0.45f)));
             out.addVert(pt, nrm, {(float)type / 12.0f, s1, s2, hCur}, {u, v}, {skyOcc, len});
@@ -1958,9 +2538,9 @@ static void addLaceSeaFan(MeshOut& out, V3 basePos, float scale, float yaw, floa
 // Ultra-Detailed Translucent Pulsing Bioluminescent Jellyfish (AbyssalJelly)
 // ---------------------------------------------------------------------------
 
-static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float phase) {
-    // 1. High-resolution ultra-smooth scalloped bell dome (36 radial x 18 rings = 3 verts/scallop lobe!)
-    const int radSegs = 36, rings = 18;
+static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float phase, bool distant) {
+    // Four vertices per lobe on the near bell, plus the shared closing edge.
+    const int radSegs = distant ? 12 : 48, rings = distant ? 5 : 18;
     uint32_t base = out.vertCount();
     for (int j = 0; j <= rings; ++j) {
         float v = (float)j / rings; // 0 = apex, 1 = rim margin
@@ -1989,10 +2569,10 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
 
     // 2. Delicate hanging ruffled lace velarium skirt below the bell rim (partType = 0.18)
     {
-        const int fRings = 4;
+        const int fRings = distant ? 1 : 4;
         uint32_t fBase = out.vertCount();
         float rimTheta = PI * 0.63f;
-        float rimR0 = std::sin(rimTheta) * radius * 0.96f;
+        float rimR0 = std::sin(rimTheta) * radius;
         float rimY0 = center.y + std::cos(rimTheta) * radius * 0.85f;
         for (int j = 0; j <= fRings; ++j) {
             float fv = (float)j / fRings; // 0 = attached to bell margin, 1 = lacy hem
@@ -2000,8 +2580,8 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
                 float u = (float)i / radSegs;
                 float ang = u * TAU;
                 float laceWave = (0.055f * std::cos(ang * 12.0f) + 0.032f * std::sin(ang * 24.0f + fv * 2.5f));
-                float rr = rimR0 * (1.0f - 0.14f * fv + laceWave * (0.7f + 0.6f * fv));
-                float py = rimY0 - fv * radius * 0.24f - 0.048f * radius * std::cos(ang * 12.0f);
+                float rr = rimR0 * (1.0f - 0.14f * fv + laceWave * fv + (1-fv) * (0.048f * std::cos(ang * 12.0f) + 0.016f * std::cos(ang * 24.0f)));
+                float py = rimY0 - fv * radius * 0.24f - radius * (0.052f * std::cos(ang * 12.0f) + 0.018f * std::sin(ang * 24.0f));
                 V3 n = norm3({std::cos(ang), -0.35f, std::sin(ang)});
                 out.addVert({center.x + std::cos(ang) * rr, py, center.z + std::sin(ang) * rr},
                             n, {hue, phase, 0.18f /*velarium frill*/, fv}, {u, fv}, {std::cos(ang), std::sin(ang)});
@@ -2016,9 +2596,11 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
         }
     }
 
-    // 3. Sculpted 4-leaf clover horseshoe inner bioluminescent gonads & organ dome (28 x 10, partType = 0.35)
+    // More samples around the four lobes and oral arms at the sanctuary.
+    const bool closeBell = !distant && len2(center.x-10,center.z-7)<12;
     {
-        const int cRad = 28, cRings = 10;
+        const int cRad = distant ? 6 : closeBell ? 52 : 28;
+        const int cRings = distant ? 3 : closeBell ? 20 : 10;
         uint32_t coreBase = out.vertCount();
         for (int j = 0; j <= cRings; ++j) {
             float v = (float)j / cRings;
@@ -2040,12 +2622,12 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
             }
     }
 
-    // 4. 4 double-ruffled spiral central oral arms (18 segs, crossed curtains so full volume from any angle)
-    for (int arm = 0; arm < 4; ++arm) {
+    // 4. Four spiral oral arms with crossed curtains.
+    for (int arm = 0; arm < (distant ? 2 : 4); ++arm) {
         float aAng = arm * PI * 0.5f + phase * TAU;
         V3 sdir{-std::sin(aAng), 0, std::cos(aAng)};
         V3 rdir{std::cos(aAng), 0, std::sin(aAng)};
-        const int segs = 18;
+        const int segs = distant ? 4 : closeBell ? 40 : 18;
         float armLen = radius * 2.55f;
         for (int plane = 0; plane < 2; ++plane) {
             V3 wDir = (plane == 0) ? sdir : rdir;
@@ -2073,36 +2655,34 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
         }
     }
 
-    // 5. 12 long crossed (+)-profile beaded silk tentacles (visible from every VR eye angle, 16 segs!)
-    for (int t = 0; t < 12; ++t) {
-        float ang = (float)t / 12.0f * TAU + phase;
-        V3 rdir{std::cos(ang), 0, std::sin(ang)};
-        V3 sdir{-std::sin(ang), 0, std::cos(ang)};
-        const int segs = 16;
-        float tLen = radius * (2.75f + 0.95f * fractf(std::sin(t * 17.3f + phase * 31.0f) * 43758.5f));
-        float rimR = radius * 0.87f;
-        float rimY = center.y + std::cos(PI * 0.63f) * radius * 0.85f;
-        for (int plane = 0; plane < 2; ++plane) {
-            V3 wDir = (plane == 0) ? sdir : rdir;
-            V3 nDir = (plane == 0) ? rdir : sdir;
-            uint32_t tb = out.vertCount();
-            for (int s = 0; s <= segs; ++s) {
-                float v = (float)s / segs;
-                float bead = 1.0f + 0.42f * std::pow(0.5f + 0.5f * std::sin(v * 32.0f + t * 1.9f), 4.0f);
-                float w = radius * 0.028f * (1.0f - 0.58f * v) * bead;
-                float curve = std::sin(v * 4.6f + t * 1.1f) * radius * 0.16f * v;
-                V3 spine = {center.x + rdir.x * (rimR + curve),
-                            rimY - v * tLen,
-                            center.z + rdir.z * (rimR + curve)};
-                for (int sd = 0; sd < 2; ++sd) {
-                    float u = sd == 0 ? -1.0f : 1.0f;
-                    V3 pt = spine + wDir * (u * w);
-                    out.addVert(pt, nDir, {hue, phase + t * 0.07f, 0.95f /*tentacles*/, v}, {u * 0.5f + 0.5f, v}, {rdir.x, rdir.z});
-                }
-            }
-            for (int s = 0; s < segs; ++s) {
-                uint32_t a = tb + s * 2;
-                out.quad(a, a + 1, a + 3, a + 2);
+    // Each root uses the exact rim vertex, including scallop, phase and UV1.
+    for (int t = 0; t < 12; t += distant ? 2 : 1) {
+        int rim = (base + rings * (radSegs + 1) + t * radSegs / 12) * out.strideFloats();
+        V3 root{out.verts[rim], out.verts[rim+1], out.verts[rim+2]};
+        float ang = t * TAU / 12;
+        V3 radial{std::cos(ang), 0, std::sin(ang)};
+        V3 side{-radial.z, 0, radial.x};
+        int steps = distant ? 4 : 19, sides = distant ? 2 : 4;
+        float length = radius * (2.75f + 0.95f * fractf(std::sin(t * 17.3f + phase * 31.0f) * 43758.5f));
+        uint32_t start = out.vertCount();
+        for (int j = 0; j <= steps; ++j) {
+            // Cluster the first four rings around each tentacle's anchoring
+            // bulb. Its centre and pulse remain identical to the bell vertex.
+            float k0 = float(j) / steps;
+            float v = distant ? k0 : k0 * (0.16f + 0.84f*k0);
+            float w = radius * (distant ? 0.04f : 0.022f) * (1 - 0.6f*v) * (1 + 0.22f*std::sin(v*26+t));
+            float arc = std::sin(PI * clampf(v / .24f, 0, 1));
+            w *= 1 + 0.78f * ss(0.062f,0.012f,v);
+            V3 p = root + radial * (radius * (0.085f*arc + std::sin(v*4.6f+t)*.16f*v))
+                        + side * (radius*.043f*arc * (t%2 ? 1.f : -1.f)) - V3{0,v*length,0};
+            for (int k = 0; k < sides; ++k) {
+                float a = k * TAU / sides;
+                V3 n = radial * std::sin(a) + side * std::cos(a);
+                out.addVert(p + n*(j == 0 ? 0 : w), n, {hue, phase, 0.95f, v}, {t/12.f,v}, {radial.x, radial.z});
+                if (!j || (distant && k)) continue;
+                int a0 = start + (j-1)*sides + k;
+                int a1 = start + (j-1)*sides + (k+1)%sides;
+                out.quad(a0,a1,a1+sides,a0+sides);
             }
         }
     }
@@ -2112,25 +2692,42 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
 // Feathered Volumetric God-Ray Shafts & Hydrothermal Mineral Light Plumes
 // ---------------------------------------------------------------------------
 
-static void addGodRayCylinder(MeshOut& out, V3 topCenter, float length, float topRad, float botRad, float intensity, float seed) {
+using WhalePatrol = std::array<V3, 920>;
+
+static void addGodRayCylinder(MeshOut& out, V3 topCenter, float length, float topRad, float botRad,
+                              float intensity, float seed, const WhalePatrol* patrol) {
     V3 sunDir = norm3({0.27f, 1.0f, -0.24f});
     V3 axis = -sunDir; // pointing downward into the sea
     V3 side = norm3(cross3(axis, {0, 0, 1}));
     V3 bitan = norm3(cross3(axis, side));
     const int segs = 16;
-    const int rings = 12; // 2x denser vertical rings for smooth feathered transitions
+    // Sample the profile where its derivative changes. Stop the transparent
+    // skirt once radiance has fallen below one percent. Carry its extinction
+    // in UV1 so both eyes interpolate the same baked optical density.
+    constexpr float stations[]={0,.065f,.135f,.20f,.29f,.43f,.55f,.66f,.77f,.85f,.92f};
+    constexpr int rings=10;
     uint32_t base = out.vertCount();
     for (int r = 0; r <= rings; ++r) {
-        float v = (float)r / rings; // 0 = near water surface, 1 = deep seabed
+        float v = stations[r];
         V3 c = topCenter + axis * (v * length);
-        float rad = lerpf(topRad, botRad, v);
+        // The foot's emitted energy is already attenuated to almost zero.
+        // Taper its screen footprint and cap coverage close to the sea floor.
+        float rad = lerpf(topRad, botRad, v) * (1.f - .94f*ss(.48f,.95f,v));
         for (int i = 0; i <= segs; ++i) {
             float u = (float)i / segs;
             float ang = u * TAU;
             V3 n = norm3(side * std::cos(ang) + bitan * std::sin(ang));
             V3 pt = c + n * rad;
             // col: (fxMode=0.0 godray, intensity, seed, v)
-            out.addVert(pt, n, {0.0f, intensity, seed, v}, {u, v}, {rad, length});
+            float density = intensity*ss(0,.20f,v)*ss(1,.28f,v)*std::exp2(.011f*pt.y);
+            // The moving jaw crosses the additive shell here. Feather the
+            // two adjacent rings before cell splitting so seam copies agree.
+            if (patrol && (v == .29f || v == .43f)) {
+                float distance = 10.f;
+                for (V3 p : *patrol) distance = std::min(distance, len3(pt - p));
+                density *= .12f + .88f * ss(6.5f, 9.3f, distance);
+            }
+            out.addVert(pt, n, {0.0f, intensity, seed, v}, {u, v}, {r==rings?0.f:density, length});
         }
     }
     for (int r = 0; r < rings; ++r) {
@@ -2185,13 +2782,13 @@ int main(int argc, char** argv) {
     generateCaustics1024(outDir / "caustics_1024.png");
     generateLeviathan2048(outDir / "leviathan_2048.png");
 
-    // Evaluate exact Abyssal Garden 3D SDF on 256 x 60 x 256 grid (Re = 1.5m x 1.0m x 1.5m)
-    std::cout << "[2/6] Evaluating exact 3D seabed canyon SDF (256x60x256) on all CPU cores...\n";
+    // Evaluate the canyon field on the grid described by NX, NY and NZ.
+    std::cout << "[2/6] Evaluating exact 3D seabed canyon SDF (224x54x224) on one worker...\n";
     const int NX = 224, NY = 54, NZ = 224;
     const float OX = -192.0f, OY = -56.0f, OZ = -192.0f;
     const float DX = 384.0f / (NX - 1), DY = 60.0f / (NY - 1), DZ = 384.0f / (NZ - 1);
     std::vector<float> sdf((size_t)NX * NY * NZ);
-    int nThreads = std::max(1u, std::thread::hardware_concurrency());
+    int nThreads = 1;
     {
         std::vector<std::thread> workers;
         for (int t = 0; t < nThreads; ++t) {
@@ -2465,19 +3062,22 @@ int main(int argc, char** argv) {
     }
     uint32_t totalTerrainVerts = 0;
     for (int t = 0; t < 9; ++t) {
-        tiles[t].save(outDir / ("terrain_" + std::to_string(t) + ".bin"));
+        std::ofstream tileFile(outDir / ("terrain_" + std::to_string(t) + ".bin"), std::ios::binary);
+        tiles[t].writeLevels(tileFile, 0.2f, 4.0f, true);
         totalTerrainVerts += tiles[t].vertCount();
     }
 
     // Whale tail, shipwreck, manta ray, and Abyssal Leviathan (+ ethereal spirit aura)
-    makeWhaleTail().save(outDir / "whale_tail.bin");
-    makeShipwreck().save(outDir / "shipwreck.bin");
+    auto tailMesh = makeWhaleTail(), shipMesh = makeShipwreck();
+    tailMesh.save(outDir / "whale_tail.bin");
+    shipMesh.save(outDir / "shipwreck.bin");
     makeManta().save(outDir / "manta.bin");
     MeshOut leviathanMesh = makeLeviathan();
     MeshOut leviathanAura = makeLeviathanAura();
     leviathanMesh.save(outDir / "leviathan.bin", 3.0f);
     leviathanAura.save(outDir / "leviathan_aura.bin", 4.5f);
 
+    WhalePatrol patrol;
     // Offline SDF & shipwreck clearance audit for LeviathanOrbit (exact 6-waypoint closed Catmull-Rom matching LeviathanOrbit.kt 1:1!)
     {
         static const V3 WP[6] = {
@@ -2499,6 +3099,12 @@ int main(int argc, char** argv) {
             };
             return {cr(p0.x, p1.x, p2.x, p3.x), cr(p0.y, p1.y, p2.y, p3.y), cr(p0.z, p1.z, p2.z, p3.z)};
         };
+        // Unexcited LeviathanOrbit, sampled every 0.1 s over the 92 s loop.
+        for (size_t i = 0; i < patrol.size(); ++i) {
+            float t = i * .1f;
+            patrol[i] = evalLeviathan(t / 92.f + .965f);
+            patrol[i].y += .45f * std::sin(.42f * t);
+        }
         float maxSdf = -1e9f;
         V3 worstP{0, 0, 0};
         float minShipDist = 1e9f;
@@ -2549,7 +3155,34 @@ int main(int argc, char** argv) {
     // -----------------------------------------------------------------------
     std::cout << "[4/6] Growing high-subdivision kelp cathedrals, sculpted corals/sponges, micro-ecology & hydrothermal vents...\n";
 
-    MeshOut kelpCore; kelpCore.flags = 1;
+    // Keep each stipe and all its leaves in one cell, including the tips
+    // which cross its boundary. Both representations use the same random
+    // draws. The distant mesh reuses sampled edges of the original blades.
+    struct KelpPair {
+        MeshOut full, far;
+        KelpPair() { full.flags = far.flags = 1; }
+        void copyStipe(uint32_t vertex, size_t index) {
+            uint32_t base = far.vertCount();
+            far.verts.insert(far.verts.end(),full.verts.begin()+vertex*full.strideFloats(),full.verts.end());
+            for (; index < full.indices.size(); ++index)
+                far.indices.push_back(base + (full.indices[index]-vertex));
+        }
+        void copyBlade(bool wide) {
+            const int stride = full.strideFloats();
+            const int cols = wide ? 3 : 2;
+            const int rows = wide ? 9 : 5;
+            auto root = full.verts.end()-rows*cols*stride;
+            for (int row = 0; row < rows; row += 2) {
+                uint32_t dst = far.vertCount();
+                for (int col : {0,cols-1}) {
+                    auto src = root+(row*cols+col)*stride;
+                    far.verts.insert(far.verts.end(),src,src+stride);
+                }
+                if (row) far.quad(dst-2,dst-1,dst+1,dst);
+            }
+        }
+    };
+    std::map<std::pair<int,int>,KelpPair> towers;
     MeshOut kelpExtra; kelpExtra.flags = 1;
     MeshOut seagrassAnem; seagrassAnem.flags = 1;
     MeshOut glints; glints.flags = 1;
@@ -2570,6 +3203,8 @@ int main(int argc, char** argv) {
     };
 
     auto growKelpTower = [&](float x, float y, float z, float height, int species, float density, bool hero) {
+        auto& pair = towers[{int(std::floor(x/36.f+.5f)),int(std::floor(z/36.f+.5f))}];
+        MeshOut& kelpCore = pair.full;
         int vines = 2 + (rng.next() < 0.55f ? 1 : 0);
         float baseAng = rng.next() * TAU;
         float twist = rng.range(0.10f, 0.26f);
@@ -2596,7 +3231,10 @@ int main(int argc, char** argv) {
                 sPts.push_back(spinePt(vIdx, pe));
                 hVals.push_back(std::max(0.0f, pe));
             }
+            auto first = kelpCore.vertCount();
+            auto start = kelpCore.indices.size();
             addTubularStipe(kelpCore, sPts, hVals, hero ? 0.088f : 0.072f, rng.next(), rng.next(), volMid.y);
+            pair.copyStipe(first,start);
         }
         // High-subdivision sinuous fronds: hero gets 6-row 3-wide V-midrib fronds; scatter gets smooth 4-row linear fronds!
         int nFronds = (int)(height * (hero ? 4.0f : 2.1f) * density);
@@ -2613,7 +3251,8 @@ int main(int argc, char** argv) {
             MeshOut& dst = isExtra ? kelpExtra : kelpCore;
             bool useWide3 = hero && !isExtra;
             addBlade(dst, sp, kt, rng.next() * TAU, tilt, w, pe, ty, rng.next(), rng.next(),
-                     rng.range(0.42f, 0.96f), volMid.y, useWide3 ? 6 : 4, useWide3);
+                     rng.range(0.42f, 0.96f), volMid.y, useWide3 ? 9 : 5, useWide3);
+            if (!isExtra) pair.copyBlade(useWide3);
         }
         // Bioluminescent glints around kelp
         int nGlints = (int)(height * (hero ? 2.4f : 0.9f));
@@ -2700,7 +3339,7 @@ int main(int argc, char** argv) {
         V4 shipRot = qMul(qMul(qAxis({0, 1, 0}, -PI * 0.5f), qAxis({0, 0, 1}, -0.1f)), qAxis({1, 0, 0}, 0.32f));
         const V3 wreckAnchors[] = {
             {-14.5f, 3.6f, 2.8f}, {-13.2f, 2.2f, -2.7f}, {-9.0f, -2.5f, 4.2f}, {-4.2f, -4.8f, 3.8f},
-            {0.5f, -5.4f, 4.1f}, {5.2f, -4.6f, 3.9f}, {9.8f, -3.2f, 3.2f}, {14.2f, 0.8f, 1.9f},
+            {-2.5f, -5.4f, 4.1f}, {5.2f, -4.6f, 3.9f}, {9.8f, -3.2f, 3.2f}, {14.2f, 0.8f, 1.9f},
             {19.5f, 3.4f, 0.2f}, {7.5f, 9.2f, 4.2f}, {7.5f, 9.4f, -4.1f}, {-4.5f, 7.6f, 1.8f},
             {-10.5f, -3.0f, -3.5f}, {3.2f, -5.2f, -3.8f}, {11.0f, -2.4f, -3.0f}
         };
@@ -2800,6 +3439,9 @@ int main(int argc, char** argv) {
             if (!fp.valid) continue;
             float sc = rng.range(0.75f, 1.55f);
             float skyO = sampleVol({p.x, fp.yCenter + 0.7f, p.y}).y;
+            // Keep the low swim channel under the sanctuary bells clear.
+            // Shorten rooted fans without moving their bases or reseeding the meadow.
+            if (vp == 0) sc *= lerpf(.38f,1.f,ss(.95f,1.9f,len2(p.x-9.1f,p.y-3.1f)));
             addLaceSeaFan(seagrassAnem, {p.x, fp.yPlace, p.y}, sc, rng.next() * TAU, rng.next(), skyO, rng);
         }
     }
@@ -2827,10 +3469,20 @@ int main(int argc, char** argv) {
         }
     }
 
-    kelpCore.save(outDir / "kelp_core.bin", 3.5f);
-    kelpExtra.save(outDir / "kelp_extra.bin", 3.5f);
-    seagrassAnem.save(outDir / "seagrass_anemones.bin", 1.2f);
-    glints.save(outDir / "glints.bin", 3.0f);
+    uint32_t kelpVerts=0, kelpTris=0;
+    {
+        std::ofstream file(outDir / "kelp_core.bin",std::ios::binary);
+        for (auto& [key,pair] : towers) {
+            kelpVerts += pair.full.vertCount();
+            kelpTris += pair.full.indices.size()/3;
+            pair.full.write(file,5.f);
+            if (pair.far.indices.size()*5 < pair.full.indices.size()*4)
+                pair.far.write(file,5.f,true);
+        }
+    }
+    kelpExtra.cells(outDir / "kelp_extra.bin", 5.0f, 72);
+    seagrassAnem.cells(outDir / "seagrass_anemones.bin", 1.5f, 72);
+    glints.cells(outDir / "glints.bin", 5.5f, 64);
 
     // Sculpted 22-segment Organic Barrel Sponges (smooth rounded fleshy lip + buried root down to -0.32!)
     RawGeo spongeVar[3] = {
@@ -2854,9 +3506,9 @@ int main(int argc, char** argv) {
     };
     std::vector<V3> spongeNorm[3] = {spongeVar[0].computeNormals(), spongeVar[1].computeNormals(), spongeVar[2].computeNormals()};
 
-    RawGeo coralHeroVar[3] = {makeBranchCoral(0, 3, 5), makeBranchCoral(1, 3, 5), makeTubeCoral()};
+    RawGeo coralHeroVar[3] = {makeBranchCoral(0, 3, 7), makeBranchCoral(1, 3, 7), makeTubeCoral()};
     std::vector<V3> coralHeroNorm[3] = {coralHeroVar[0].computeNormals(), coralHeroVar[1].computeNormals(), coralHeroVar[2].computeNormals()};
-    RawGeo coralExtraVar[3] = {makeBranchCoral(0, 2, 4), makeBranchCoral(1, 2, 4), makeTubeCoral()};
+    RawGeo coralExtraVar[3] = {makeBranchCoral(0, 2, 5), makeBranchCoral(1, 2, 5), makeTubeCoral()};
     std::vector<V3> coralExtraNorm[3] = {coralExtraVar[0].computeNormals(), coralExtraVar[1].computeNormals(), coralExtraVar[2].computeNormals()};
 
     RawGeo rockVar[4] = {makeRock(1, 2, true), makeRock(7, 2, true), makeRock(13, 1, false), makeRock(22, 1, false)};
@@ -2864,8 +3516,14 @@ int main(int argc, char** argv) {
 
     RawGeo mushVar[2] = {makeGlowMushrooms(1), makeGlowMushrooms(2)};
     std::vector<V3> mushNorm[2] = {mushVar[0].computeNormals(), mushVar[1].computeNormals()};
-    RawGeo wormVar[2] = {makeTubeWorms(1), makeTubeWorms(2)};
-    std::vector<V3> wormNorm[2] = {wormVar[0].computeNormals(), wormVar[1].computeNormals()};
+    RawGeo wormVar[3][2];
+    std::vector<V3> wormNorm[3][2];
+    for (int detail = 0; detail < 3; ++detail) {
+        for (int variant = 0; variant < 2; ++variant) {
+            wormVar[detail][variant] = makeTubeWorms(1 + variant, detail);
+            wormNorm[detail][variant] = wormVar[detail][variant].computeNormals();
+        }
+    }
     RawGeo clamVar[2] = {makePearlClam(1), makePearlClam(2)};
     std::vector<V3> clamNorm[2] = {clamVar[0].computeNormals(), clamVar[1].computeNormals()};
 
@@ -2964,8 +3622,19 @@ int main(int argc, char** argv) {
             if (!fp.valid) continue;
             V3 up = norm3({fp.normal.x * 0.65f, fp.normal.y + 1.0f, fp.normal.z * 0.65f});
             int vi = i & 1;
-            appendGeo(dst, wormVar[vi], wormNorm[vi], {x, fp.yPlace, z},
-                      qMul(qFromUp(up), qAxis({0, 1, 0}, rng.next() * TAU)), sc, 9.0f / 12.0f, rng.next(), sampleVol({x, fp.yCenter + 0.6f, z}).y);
+            // Bake the crown once per colony, independent of the eye and runtime tier.
+            const int detail = nearVP(x, z, 4.3f) ? 2 : nearVP(x, z, 8.2f) ? 1 : 0;
+            const float sky = sampleVol({x, fp.yCenter + 0.6f, z}).y;
+            const V3 origin{x, fp.yPlace, z};
+            const V4 rotation = qMul(qFromUp(up), qAxis({0, 1, 0}, rng.next() * TAU));
+            // ReefCell uses the near box to schedule the whole tile. Keep the
+            // ribbon's extent even where the new plume curls back inwards.
+            if (detail) {
+                for (auto p : wormVar[0][vi].pos)
+                    dst.boundsPoints.push_back(origin + qRot(rotation, p * sc));
+            }
+            appendGeo(dst, wormVar[detail][vi], wormNorm[detail][vi], origin, rotation, sc, 9.0f / 12.0f,
+                      rng.next(), detail ? sky * .17f : sky, 0.0f, detail ? 2.6f : 1.0f);
         }
         for (int i = 0; i < nClam; ++i) {
             float ang = rng.next() * TAU, r = std::sqrt(rng.next()) * rad;
@@ -3066,22 +3735,45 @@ int main(int argc, char** argv) {
                   1.0f / 12.0f, rng.next(), sampleVol({x, fp.yCenter + 1.0f, z}).y, 0.0f);
     }
 
-    spongesOut.save(outDir / "sponges.bin");
-    coralsCore.save(outDir / "corals.bin");
-    coralsExtra.save(outDir / "corals_extra.bin");
-    reefMicroCore.save(outDir / "reef_micro_core.bin");
-    reefMicroExtra.save(outDir / "reef_micro_extra.bin");
-    rocksStatic.save(outDir / "rocks_static.bin");
+    spongesOut.cells(outDir / "sponges.bin", 0.35f, 82, 0.17f);
+    coralsCore.cells(outDir / "corals.bin", 0.35f, 82, 0.17f);
+    coralsExtra.cells(outDir / "corals_extra.bin", 0.35f, 82, 0.17f);
+    reefMicroCore.cells(outDir / "reef_micro_core.bin", 0.35f, 82, 0.17f);
+    reefMicroExtra.cells(outDir / "reef_micro_extra.bin", 0.35f, 82, 0.17f);
+    rocksStatic.cells(outDir / "rocks_static.bin", 0.35f, 82, 0.17f);
     rocksFloating.save(outDir / "rocks_floating.bin", 0.6f);
 
     // -----------------------------------------------------------------------
     // [5/6] 38 Ultra-Detailed Jellyfish + Fish Schools + Feathered God Rays + Bubbles + Near-Field Plankton & Tyndall Dust
     // -----------------------------------------------------------------------
+    // Sparse 40 cm obstacle samples in garden space. Sample triangle interiors
+    // as well as vertices so the hull and planks stay solid at boost speed.
+    std::set<uint32_t> obstacles;
+    auto bake = [&](const MeshOut& m, V3 offset = {}, V4 rotation = {0,0,0,1}) {
+        auto vertex = [&](int i) {
+            auto p = m.verts.data() + m.indices[i] * m.strideFloats();
+            return offset + qRot(rotation, {p[0], p[1], p[2]});
+        };
+        for (size_t i = 0; i < m.indices.size(); i += 3) {
+            V3 a = vertex(i), b = vertex(i+1), c = vertex(i+2);
+            int n = std::max(1, int(std::ceil(std::max({len3(b-a),len3(c-b),len3(c-a)})/0.27f)));
+            for (int j = 0; j <= n; ++j) for (int k = 0; j+k <= n; ++k) {
+                V3 p = a + (b-a)*(float(j)/n) + (c-a)*(float(k)/n);
+                auto cell = [](float v){return int(std::floor(v * 2.5f)) + 512;};
+                if (len2(p.x,p.z) < 155) obstacles.insert(cell(p.x) | (cell(p.y)<<10) | (cell(p.z)<<20));
+            }
+        }
+    };
+    bake(shipMesh, {59.5f,-23,6}, qMul(qMul(qAxis({0,1,0}, -PI*0.5f), qAxis({0,0,1},-0.1f)), qAxis({1,0,0},0.32f)));
+    bake(tailMesh, {-5,whaleGroundY,-4}, qMul(qMul(qAxis({0,1,0},1.2f), qAxis({0,0,1},0.16f)), qAxis({1,0,0},-0.3f)));
+    for (auto m : {&rocksStatic, &rocksFloating, &ventsOut, &spongesOut, &coralsCore, &coralsExtra}) bake(*m);
+    std::ofstream blocks(outDir / "obstacles.bin", std::ios::binary);
+    for (uint32_t id : obstacles) blocks.write(reinterpret_cast<const char*>(&id), 4);
+    std::cout << "  solid obstacle cells: " << obstacles.size() << "\n";
+
     std::cout << "[5/6] Creating 38 ultra-detailed jellyfish, fish schools, feathered god rays, thermal bubbles & near-field plankton...\n";
 
     // Bioluminescent Jellyfish split into 23 curated hero jellies (Always) + 15 background jellies (Med+High) = 38 total!
-    MeshOut jellyHero; jellyHero.flags = 1;
-    MeshOut jellyBg; jellyBg.flags = 1;
     struct JellySpec { V3 pos; float rad, hue, phase; };
     std::vector<JellySpec> heroJellies, bgJellies;
     auto pushVpJelly = [&](int vp, float fwd, float right, float upAboveVp, float rad, float hue, float phase) {
@@ -3120,20 +3812,59 @@ int main(int argc, char** argv) {
         if (sampleSdfW(x, y, z) < -2.0f)
             bgJellies.push_back({{x, y, z}, rng.range(0.55f, 1.15f), rng.next(), rng.next()});
     }
-    for (const auto& j : heroJellies) addJellyfish(jellyHero, j.pos, j.rad, j.hue, j.phase);
-    for (const auto& j : bgJellies) addJellyfish(jellyBg, j.pos, j.rad, j.hue, j.phase);
-    jellyHero.save(outDir / "jellyfish.bin", 2.0f);
-    jellyBg.save(outDir / "jellyfish_bg.bin", 2.0f);
+    // Append exact landmarks to the version-1 metadata prefix.
+    std::ofstream meta(outDir / "world_meta.bin", std::ios::binary | std::ios::app);
+    meta.write(reinterpret_cast<const char*>(hydroCraterPos), sizeof(hydroCraterPos));
+    auto saveMedusae = [&](const std::vector<JellySpec>& specs, const char* name) {
+        std::ofstream file(outDir / name, std::ios::binary);
+        std::map<std::pair<int,int>, std::vector<JellySpec>> groups;
+        for (const auto& j : specs) {
+            meta.write(reinterpret_cast<const char*>(&j.pos), 12);
+            meta.write(reinterpret_cast<const char*>(&j.phase), 4);
+            groups[{std::floor(j.pos.x / 32 + 0.5f), std::floor(j.pos.z / 32 + 0.5f)}].push_back(j);
+        }
+        for (const auto& [cell, list] : groups) {
+            for (bool distant : {false,true}) {
+                MeshOut mesh;
+                mesh.flags = 1;
+                for (auto j : list) addJellyfish(mesh, j.pos, j.rad, j.hue, j.phase, distant);
+                mesh.write(file, 2, distant);
+            }
+        }
+    };
+    saveMedusae(heroJellies, "jellyfish.bin");
+    saveMedusae(bgJellies, "jellyfish_bg.bin");
+    meta.close();
 
-    // 12 Exact Fish Schools (r1 from line 716) — merged GPU-animated single draw call (~1,440 fish!)
-    MeshOut fishOut; fishOut.flags = 3;
-    static const float R1_SCHOOLS[12][8] = {
+    // Preserve identical population, orbit and per-fish seed in both meshes.
+    // The shared vertex graph derives phase, lateral offset and depth from
+    // these three hashes. Pick a seed in each fish's own interval offline:
+    // keep the phase jitter small and alternate sides of the wider circuit.
+    auto circuitSeed = [](int fish, int count) {
+        auto hash = [](float s) { return fractf(std::sin(s*127.1f)*43758.5453f); };
+        const float side = fish%2 ? .74f : .26f;
+        const float depth = (fish/2)%2 ? .78f : .22f;
+        constexpr int samples = 4096;
+        float seed = 0.f, best = 1e9f;
+        for (int j=0; j<samples; ++j) {
+            float s = (fish*samples + j + .5f) / (count*samples);
+            float phase = 5.f*(hash(s)-.5f);
+            float u = hash(s+.37f)-side, v = hash(s+.71f)-depth;
+            float cost = phase*phase + u*u + v*v;
+            if (cost < best) { best=cost; seed=s; }
+        }
+        return seed;
+    };
+    std::ofstream schools(outDir / "fish_schools.bin", std::ios::binary);
+    static const float R1_SCHOOLS[][8] = {
         {-2,-36,-10,15,160,0.34f,1,0.945f}, {8,-30,-70,22,130,0.36f,-1,-1},
         {48,-30,14,18,140,0.34f,1,-1}, {-58,-30,-8,11,150,0.32f,-1,0.3f},
         {8,-36,84,16,130,0.32f,1,-1}, {-90,-28,-70,25,90,0.34f,1,-1},
         {95,-30,70,25,90,0.34f,-1,-1}, {0,-22,20,30,130,0.38f,-1,-1},
         {-30,-30,-100,18,110,0.34f,1,-1}, {16,-36,30,12,110,0.34f,1,-1},
-        {-48,-34,-58,12,100,0.34f,-1,-1}, {-45,-35,38,14,100,0.34f,1,-1}
+        {-48,-34,-58,12,100,0.34f,-1,-1}, {-45,-35,38,14,100,0.34f,1,-1},
+        // A small shoal circles the open water beyond the canyon.
+        {2,-13,19,17.5f,48,.58f,1,1.f}
     };
     // Build single fish template (co)
     RawGeo fishGeo;
@@ -3154,28 +3885,64 @@ int main(int argc, char** argv) {
             }
         uint32_t l = fishGeo.v(-0.33f, 0, 0), s = fishGeo.v(-0.56f, 0.2f, 0), n = fishGeo.v(-0.47f, 0, 0), u = fishGeo.v(-0.56f, -0.2f, 0);
         fishGeo.tri(l, s, n); fishGeo.tri(l, n, u);
+        // Sweep the dorsal ray and two pectoral fins back into the flow.
+        // The eye and operculum are resolved in local UVs without extra faces.
+        uint32_t crest = fishGeo.v(-.16f,.248f,0);
+        fishGeo.tri(rings[2][1],crest,rings[3][1]);
+        fishGeo.tri(rings[2][2],rings[3][2],crest);
+        for (int i : {0,3}) {
+            float side = i == 0 ? 1.f : -1.f;
+            auto tip = fishGeo.v(-.135f,-.121f,.147f*side);
+            auto shoulder = fishGeo.v(.15f,-.028f,.057f*side);
+            fishGeo.tri(shoulder,tip,rings[2][i]);
+        }
     }
-    auto fishNorms = fishGeo.computeNormals();
+    RawGeo dart;
+    dart.v(0.5f,0,0);
+    dart.v(0.05f,0.17f,0);
+    dart.v(0.05f,0,0.07f);
+    dart.v(0.05f,-0.17f,0);
+    dart.v(0.05f,0,-0.07f);
+    dart.v(-0.34f,0,0);
+    for (int i = 0; i < 4; ++i) {
+        dart.tri(0, i+1, (i+1)%4+1);
+        dart.tri(5, (i+1)%4+1, i+1);
+    }
+    dart.v(-0.56f,0.20f,0);
+    dart.v(-0.56f,-0.20f,0);
+    dart.tri(5,6,7);
     rng.seed(14);
-    for (int si = 0; si < 12; ++si) {
-        const auto& sc = R1_SCHOOLS[si];
+    for (const auto& sc : R1_SCHOOLS) {
         float phase = sc[7] < 0 ? rng.next() : sc[7];
         int count = (int)sc[4];
         float omega = sc[6] * 1.9f / sc[3];
-        for (int g = 0; g < count; ++g) {
-            float fseed = rng.next();
-            uint32_t base = fishOut.vertCount();
-            for (size_t vi = 0; vi < fishGeo.pos.size(); ++vi) {
-                V3 lp = fishGeo.pos[vi];
-                // Rest pos = school center (so bounding box covers whole orbit); local fish pos in uv1 & pos offset
-                fishOut.addVert({sc[0] + lp.x * 0.01f, sc[1] + lp.y * 0.01f, sc[2] + lp.z * 0.01f},
-                                fishNorms[vi], {0.0f /*isFish*/, fseed, omega, sc[5] * 1.42f},
-                                {sc[3], phase}, {lp.x, lp.y}, {lp.z, sc[0], sc[1], sc[2]});
+        std::vector<float> seeds(count);
+        const bool stagger = sc[7] == 1.f;
+        for (int fish=0; fish<count; ++fish)
+            seeds[fish] = stagger ? circuitSeed(fish,count) : rng.next();
+        for (bool distant : {false,true}) {
+            MeshOut fishOut;
+            fishOut.flags = 3;
+            const auto& shape = distant ? dart : fishGeo;
+            auto fishNorms = shape.computeNormals();
+            for (int fish=0;fish<count;++fish) {
+                float fseed=seeds[fish];
+                // Phase 1 reserves a staggered circuit for the canyon shoal.
+                // A wide orbit limits pitch on the shared vertical wave.
+                float start = stagger ? (fish+.5f)/count : phase;
+                uint32_t base = fishOut.vertCount();
+                for (size_t vi = 0; vi < shape.pos.size(); ++vi) {
+                    V3 lp = shape.pos[vi];
+                    // Rest positions stay at the school centre. UVs contain local fish shape and orbit.
+                    fishOut.addVert({sc[0] + lp.x * 0.01f, sc[1] + lp.y * 0.01f, sc[2] + lp.z * 0.01f},
+                                    fishNorms[vi], {0.0f, fseed, omega, sc[5] * 1.42f},
+                                    {sc[3], start}, {lp.x, lp.y}, {lp.z, sc[0], sc[1], sc[2]});
+                }
+                for (uint32_t id : shape.idx) fishOut.indices.push_back(base + id);
             }
-            for (uint32_t id : fishGeo.idx) fishOut.indices.push_back(base + id);
+            fishOut.write(schools, sc[3] + 6.0f, distant);
         }
     }
-    fishOut.save(outDir / "fish_schools.bin", 38.0f);
 
     // Volumetric Crepuscular God Rays (positioned cleanly over all 6 Viewpoints & canyons!)
     MeshOut godRays; godRays.flags = 1;
@@ -3184,7 +3951,21 @@ int main(int argc, char** argv) {
         // Project from floor point (fx, -44, fz) up along sunDir to water surface y = -0.3
         float t = (43.7f) / sunDir.y;
         V3 top{fx + sunDir.x * t, -0.3f, fz + sunDir.z * t};
-        addGodRayCylinder(godRays, top, 46.0f, topRad, botRad, inten, sd);
+        // Terminate each shaft at opaque rock or the deck. The shell itself
+        // is still depth tested; taper before the obstruction.
+        float path = 46.0f;
+        for (float s = 1; s < path; s += 0.5f) {
+            V3 p = top - sunDir * s;
+            if (sampleSdfW(p.x, p.y, p.z) > 0 ||
+                (p.y < -22 && len2((p.x-59.5f)/5.4f, (p.z-6)/16.5f) < 1)) {
+                path = s;
+                break;
+            }
+        }
+        // Identify the single shaft over the south bend by its floor anchor.
+        bool southBend = len2(fx - 4.1075f, fz - 33.5768f) < .01f;
+        addGodRayCylinder(godRays, top, path, topRad, lerpf(topRad, botRad, path/46), inten, sd,
+                          southBend ? &patrol : nullptr);
     };
     rng.seed(501);
     // Dedicated scenic god-ray curtains framing every single Viewpoint!
@@ -3215,7 +3996,7 @@ int main(int argc, char** argv) {
     addBeamAtFloor(10, 96, 2.2f, 6.0f, 0.85f, 0.44f);
     addBeamAtFloor(-6, 78, 2.0f, 5.4f, 0.78f, 0.69f);
     addBeamAtFloor(4, 106, 2.6f, 6.8f, 0.76f, 0.91f);
-    // Additional scattered atmosphere beams across the 384m ocean + close-up showcase beam (60 curated 12-ring shafts)
+    // Additional scattered atmosphere beams across the 384m ocean + close-up showcase beam (60 curated shafts)
     addBeamAtFloor(-56.5f, -9.0f, 2.2f, 5.8f, 1.05f, 0.22f);
     addBeamAtFloor(-10.0f, -100.0f, 2.8f, 7.4f, 1.15f, 0.41f);
     addBeamAtFloor(54.0f, 18.0f, 2.6f, 6.8f, 1.10f, 0.63f);
@@ -3224,7 +4005,7 @@ int main(int argc, char** argv) {
         addBeamAtFloor(std::cos(ang) * rad, std::sin(ang) * rad,
                        rng.range(1.9f, 3.5f), rng.range(5.0f, 8.6f), rng.range(0.65f, 1.0f), rng.next());
     }
-    godRays.save(outDir / "god_rays.bin", 2.0f);
+    godRays.cells(outDir / "god_rays.bin", 2.0f, 62);
 
     // Rising Iridescent Bubbles (34 original vents + 7 Hydrothermal Vent dense thermal micro-bubble streams!)
     MeshOut bubbles; bubbles.flags = 3;
@@ -3251,7 +4032,10 @@ int main(int argc, char** argv) {
             for (int c = 0; c < 4; ++c) {
                 float qx = (c & 1) ? 1.0f : -1.0f;
                 float qy = (c >> 1) ? 1.0f : -1.0f;
-                bubbles.addVert(vp, {0, 1, 0}, {0.3f /*fxMode=bubble*/, sz, phase, speed}, {qx, qy}, {maxH, wob}, {vp.x, vp.y, vp.z, 0.0f});
+                // Shader support is 0.9 + big * (0.05 sin + 0.02 sin).
+                // Trim only zero-alpha texels. UV and position contract together.
+                float support = .901f + .07f*ss(.04f,.22f,sz);
+                bubbles.addVert(vp, {0,1,0}, {.3f,sz,phase,speed}, {qx*support,qy*support}, {maxH,wob}, {vp.x,vp.y,vp.z,0});
             }
             bubbles.quad(b, b + 1, b + 3, b + 2);
         }
@@ -3271,7 +4055,8 @@ int main(int argc, char** argv) {
             for (int c = 0; c < 4; ++c) {
                 float qx = (c & 1) ? 1.0f : -1.0f;
                 float qy = (c >> 1) ? 1.0f : -1.0f;
-                bubbles.addVert(vp, {0, 1, 0}, {0.3f /*fxMode=bubble*/, sz, phase, speed}, {qx, qy}, {maxH, wob}, {vp.x, vp.y, vp.z, 1.0f});
+                float support = .901f + .07f*ss(.04f,.22f,sz);
+                bubbles.addVert(vp, {0,1,0}, {.3f,sz,phase,speed}, {qx*support,qy*support}, {maxH,wob}, {vp.x,vp.y,vp.z,1});
             }
             bubbles.quad(b, b + 1, b + 3, b + 2);
         }
@@ -3370,7 +4155,7 @@ int main(int argc, char** argv) {
               << "  leviathan_aura: " << leviathanAura.vertCount() << " verts (" << leviathanAura.indices.size() / 3 << " tris)\n"
               << "  vents: " << ventsOut.vertCount() << " verts (" << ventsOut.indices.size() / 3 << " tris)\n"
               << "  vent_plumes: " << ventPlumes.vertCount() << " verts (" << ventPlumes.indices.size() / 3 << " tris)\n"
-              << "  kelp_core: " << kelpCore.vertCount() << " verts (" << kelpCore.indices.size() / 3 << " tris)\n"
+              << "  kelp_core: " << kelpVerts << " verts (" << kelpTris << " tris)\n"
               << "  kelp_extra: " << kelpExtra.vertCount() << " verts (" << kelpExtra.indices.size() / 3 << " tris)\n"
               << "  seagrass_anemones: " << seagrassAnem.vertCount() << " verts (" << seagrassAnem.indices.size() / 3 << " tris)\n"
               << "  sponges: " << spongesOut.vertCount() << " verts (" << spongesOut.indices.size() / 3 << " tris)\n"
@@ -3380,9 +4165,7 @@ int main(int argc, char** argv) {
               << "  reef_micro_extra: " << reefMicroExtra.vertCount() << " verts (" << reefMicroExtra.indices.size() / 3 << " tris)\n"
               << "  rocks_static: " << rocksStatic.vertCount() << " verts\n"
               << "  rocks_floating: " << rocksFloating.vertCount() << " verts\n"
-              << "  jellyfish_hero: " << jellyHero.vertCount() << " verts (" << jellyHero.indices.size() / 3 << " tris, " << heroJellies.size() << " jellies)\n"
-              << "  jellyfish_bg: " << jellyBg.vertCount() << " verts (" << jellyBg.indices.size() / 3 << " tris, " << bgJellies.size() << " jellies)\n"
-              << "  fish_schools: " << fishOut.vertCount() << " verts\n"
+              << "  medusae: " << heroJellies.size()+bgJellies.size() << " | fish schools: 13\n"
               << "  god_rays: " << godRays.vertCount() << " verts (" << godRays.indices.size() / 3 << " tris)\n"
               << "  bubbles: " << bubbles.vertCount() << " verts\n"
               << "  glints: " << glints.vertCount() << " verts\n"

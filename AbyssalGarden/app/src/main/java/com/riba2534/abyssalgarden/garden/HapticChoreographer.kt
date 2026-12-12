@@ -43,8 +43,7 @@ class HapticChoreographer {
     private var wasBoosting = false
 
     // Delayed second stage of two-stage sonar pulse (zero allocation)
-    private var pendingAfterRippleSide: ControllerSide? = null
-    private var pendingAfterRippleDelaySec = 0f
+    private val rippleDelay = FloatArray(ControllerSide.entries.size)
 
     private val queue = ArrayList<HapticPulse>(8)
 
@@ -55,15 +54,13 @@ class HapticChoreographer {
         sprintPulseTimer = 0f
         buoyancyPulseTimer = 0f
         wasBoosting = false
-        pendingAfterRippleSide = null
-        pendingAfterRippleDelaySec = 0f
+        rippleDelay.fill(0f)
         queue.clear()
     }
 
     fun triggerSonarLaunch(side: ControllerSide) {
         enqueue(HapticPulse(side, 118, 140, 42), bypassCooldown = true)
-        pendingAfterRippleSide = side
-        pendingAfterRippleDelaySec = SONAR_AFTER_RIPPLE_DELAY_SEC
+        rippleDelay[side.ordinal] = SONAR_AFTER_RIPPLE_DELAY_SEC
     }
 
     fun triggerSonarEcho(side: ControllerSide) {
@@ -109,12 +106,11 @@ class HapticChoreographer {
         if (bumpCooldownSec > 0f) bumpCooldownSec = (bumpCooldownSec - dt).coerceAtLeast(0f)
 
         // Two-stage sonar after-ripple
-        val afterSide = pendingAfterRippleSide
-        if (afterSide != null) {
-            pendingAfterRippleDelaySec -= dt
-            if (pendingAfterRippleDelaySec <= 0f) {
-                pendingAfterRippleSide = null
-                enqueue(HapticPulse(afterSide, 56, 240, 28))
+        for (side in ControllerSide.entries) {
+            if (rippleDelay[side.ordinal] <= 0f) continue
+            rippleDelay[side.ordinal] -= dt
+            if (rippleDelay[side.ordinal] <= 0f) {
+                enqueue(HapticPulse(side, 56, 240, 28), bypassCooldown = true)
             }
         }
 

@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 

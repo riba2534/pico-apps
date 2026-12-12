@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.util.Log
+import com.riba2534.stardrift.HudProbe
 
 /**
  * Short effects through SoundPool (engine/drift loops support live rate changes), music through
@@ -22,6 +23,7 @@ class Sfx(context: Context) {
     private var driftStream = 0
     private var music: MediaPlayer? = null
     private var musicWanted = false
+    private var prepared = false
 
     init {
         pool.setOnLoadCompleteListener { _, id, status -> if (status == 0) synchronized(loaded) { loaded += id } }
@@ -33,22 +35,30 @@ class Sfx(context: Context) {
             try {
                 context.assets.openFd("audio/$n.wav").use { fd -> ids[n] = pool.load(fd, 1) }
             } catch (e: Exception) {
-                Log.w(TAG, "load $n failed", e)
+                if (HudProbe.ENABLED) Log.w(TAG, "load $n failed", e)
+                else Log.w(TAG, "Sound effect unavailable")
             }
         }
         try {
-            val fd = context.assets.openFd("audio/bgm_loop.wav")
-            music = MediaPlayer().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
-                isLooping = true
-                setVolume(0.45f, 0.45f)
-                setOnPreparedListener { if (musicWanted) it.start() }
-                prepareAsync()
+            music = MediaPlayer()
+            context.assets.openFd("audio/bgm_loop.wav").use { fd ->
+                music!!.apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                    isLooping = true
+                    setVolume(0.45f, 0.45f)
+                    setOnPreparedListener {
+                        if (music === it) {
+                            prepared = true
+                            if (musicWanted) it.start()
+                        }
+                    }
+                    prepareAsync()
+                }
             }
-            fd.close()
         } catch (e: Exception) {
-            Log.w(TAG, "music init failed", e)
+            if (HudProbe.ENABLED) Log.w(TAG, "music init failed", e)
+            else Log.w(TAG, "music init failed")
         }
     }
 
@@ -96,6 +106,7 @@ class Sfx(context: Context) {
     fun music(on: Boolean) {
         musicWanted = on
         val m = music ?: return
+        if (!prepared) return
         try {
             if (on && !m.isPlaying) m.start() else if (!on && m.isPlaying) m.pause()
         } catch (_: IllegalStateException) {
@@ -115,6 +126,8 @@ class Sfx(context: Context) {
 
     fun release() {
         pool.release()
+        prepared = false
+        music?.setOnPreparedListener(null)
         music?.release()
         music = null
     }

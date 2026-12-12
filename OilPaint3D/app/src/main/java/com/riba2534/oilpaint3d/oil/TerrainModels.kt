@@ -1,5 +1,8 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
+import com.riba2534.oilpaint3d.render.PaintArchive
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -10,6 +13,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -44,9 +48,9 @@ interface TerrainField {
 
 /**
  * Exact Aurora Arctic Ridge, Twin Mountain Horns, Fjord Shore, Pine Forest, and Cozy Cabin
- * terrain & placement model ported 1:1 from `main-CQhsDeVg.js`.
+ * terrain & placement model adapted from `main-CQhsDeVg.js`.
  */
-class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
+class AuroraTerrain(val gridSize: Int = 193, archive: PaintArchive = PaintArchive()) : TerrainField {
     override val extent: Float = 512f
 
     data class Horn(
@@ -70,6 +74,7 @@ class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
     )
 
     val cabin = Vec3(crestX(-64f) - 0.5f, 226.6f, -64f)
+    val easel = CanvasFrame(cabin)
     val warmOpenings = listOf(
         Vec4(cabin.x - 1.15f, cabin.y + 1.3f, cabin.z + 2.75f, 0.90f),
         Vec4(cabin.x + 1.75f, cabin.y + 1.1f, cabin.z + 2.75f, 1.35f),
@@ -94,38 +99,40 @@ class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
     val viewpoints: List<Viewpoint>
 
     init {
-        val out = FloatArray(2)
-        for (iz in 0 until gridSize) {
-            val z = -extent + iz.toFloat() / (gridSize - 1) * 2f * extent
-            for (ix in 0 until gridSize) {
-                val x = -extent + ix.toFloat() / (gridSize - 1) * 2f * extent
-                evalRaw(x, z, out)
-                heights[ix + iz * gridSize] = out[0]
-                hornMask[ix + iz * gridSize] = out[1]
+        archive.fields("ridge_field_$gridSize", heights, hornMask, rockMask, shadowMap) {
+            val out = FloatArray(2)
+            for (iz in 0 until gridSize) {
+                val z = -extent + iz.toFloat() / (gridSize - 1) * 2f * extent
+                for (ix in 0 until gridSize) {
+                    val x = -extent + ix.toFloat() / (gridSize - 1) * 2f * extent
+                    evalRaw(x, z, out)
+                    heights[ix + iz * gridSize] = out[0]
+                    hornMask[ix + iz * gridSize] = out[1]
+                }
             }
-        }
-        val stepWorld = (2f * extent) / (gridSize - 1)
-        for (iz in 0 until gridSize) {
-            val z = -extent + iz * stepWorld
-            for (ix in 0 until gridSize) {
-                val x = -extent + ix * stepWorld
-                val l = max(0, ix - 1)
-                val r = min(gridSize - 1, ix + 1)
-                val d = max(0, iz - 1)
-                val u = min(gridSize - 1, iz + 1)
-                val hx = (heights[r + iz * gridSize] - heights[l + iz * gridSize]) / ((r - l) * stepWorld)
-                val hz = (heights[ix + u * gridSize] - heights[ix + d * gridSize]) / ((u - d) * stepWorld)
-                val ny = 1f / sqrt(1f + hx * hx + hz * hz)
-                val idx = ix + iz * gridSize
-                val f = 0.64f + 0.05f * hornMask[idx]
-                val nVal = ny + 0.07f * PerlinNoise.noise2D(x / 9f, z / 9f) +
-                    0.14f * max(0f, PerlinNoise.noise2D(x / 41f + 8f, z / 41f))
-                rockMask[idx] = smoothstep(f + 0.05f, f - 0.05f, nVal)
+            val stepWorld = (2f * extent) / (gridSize - 1)
+            for (iz in 0 until gridSize) {
+                val z = -extent + iz * stepWorld
+                for (ix in 0 until gridSize) {
+                    val x = -extent + ix * stepWorld
+                    val l = max(0, ix - 1)
+                    val r = min(gridSize - 1, ix + 1)
+                    val d = max(0, iz - 1)
+                    val u = min(gridSize - 1, iz + 1)
+                    val hx = (heights[r + iz * gridSize] - heights[l + iz * gridSize]) / ((r - l) * stepWorld)
+                    val hz = (heights[ix + u * gridSize] - heights[ix + d * gridSize]) / ((u - d) * stepWorld)
+                    val ny = 1f / sqrt(1f + hx * hx + hz * hz)
+                    val idx = ix + iz * gridSize
+                    val f = 0.64f + 0.05f * hornMask[idx]
+                    val nVal = ny + 0.07f * PerlinNoise.noise2D(x / 9f, z / 9f) +
+                        0.14f * max(0f, PerlinNoise.noise2D(x / 41f + 8f, z / 41f))
+                    rockMask[idx] = smoothstep(f + 0.05f, f - 0.05f, nVal)
+                }
             }
-        }
 
-        // Bake moon shadow map over [-360..360] by raymarching heightfield toward moonDir
-        bakeMoonShadows()
+            // Bake moon shadow map over [-360..360] by raymarching heightfield toward moonDir
+            bakeMoonShadows()
+        }
 
         // Generate exact spruce pine forest matching `Je()` in aurora_main.js
         pines = generatePines()
@@ -155,6 +162,7 @@ class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
             Viewpoint("ridge", "极光雪脊", sx, 300f, 0f, 5.3f),
             Viewpoint("cabin", "温暖木屋", cabin.x + 1.0f, cabin.z + 10.2f, 0.10f, 5.3f),
             Viewpoint("inside", "木屋壁炉", cabin.x + 1.45f, cabin.z - 0.35f, 1.66f, 0f),
+            Viewpoint("easel", "屋内画布", easel.station.x, easel.station.z, CanvasFrame.YAW, 0f),
             Viewpoint("overlook", "双峰远眺", crestX(150f), 150f, 0.14f, 0f),
         )
     }
@@ -326,7 +334,9 @@ class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
         val c10 = heights[ix + 1 + iz * gridSize]
         val c01 = heights[ix + (iz + 1) * gridSize]
         val c11 = heights[ix + 1 + (iz + 1) * gridSize]
-        return lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), tz)
+        // Same diagonal as the snow grid's (a,c,d) / (a,d,b) triangles.
+        return if (tz >= tx) c00 + tz * (c01 - c00) + tx * (c11 - c01)
+        else c00 + tx * (c10 - c00) + tz * (c11 - c10)
     }
 
     fun rockAt(x: Float, z: Float): Float {
@@ -419,9 +429,9 @@ class AuroraTerrain(val gridSize: Int = 193) : TerrainField {
 
 /**
  * Exact Autumn Wood Winding Trail, Golden Clearing, 4 Tree Species (Oak, Birch, Ancient Oak, Crimson Maple),
- * and Baked Sunbeam/Shadow Map ported 1:1 from `main-DMghWsEL.js`.
+ * and Baked Sunbeam/Shadow Map adapted from `main-DMghWsEL.js`.
  */
-class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
+class AutumnTerrain(val gridSize: Int = 193, archive: PaintArchive = PaintArchive()) : TerrainField {
     override val extent: Float = 256f
 
     companion object {
@@ -440,6 +450,8 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
         const val BRIDGE_HALF_LEN = 3.85f
         const val BRIDGE_HALF_W = 1.65f
         const val STREAM_HALF_W = 2.35f
+        const val BAY_U = .617f
+        const val BAY_OFFSET = .63f
 
         private fun catmullRomSpline(ctrl: Array<Vec2>, sub: Int): List<Vec2> {
             fun cp(i: Int) = ctrl[i.coerceIn(0, ctrl.lastIndex)]
@@ -483,6 +495,9 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
     private val clearMask = FloatArray(gridSize * gridSize)
     private val mossMask = FloatArray(gridSize * gridSize)
     private val corridorDistGrid = FloatArray(gridSize * gridSize)
+    private data class Pile(val p: Vec2, val fraction: Float)
+    private val piles: List<Pile>
+    private val tangents: List<Vec2>
     private val streamDistGrid = FloatArray(gridSize * gridSize)
 
     private val shadowSize = 192
@@ -514,6 +529,23 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
             sub = 6,
         )
 
+        tangents = streamPoints.indices.map { i ->
+            (streamPoints[min(i + 1, streamPoints.lastIndex)] - streamPoints[max(0, i - 1)]).normalized()
+        }
+
+        // Pick the side of a pile once per streamline, in the local frame
+        // nearest its centre. A moving tangent can otherwise reverse that side.
+        piles = List(4) {
+            val a = if (it < 2) -1 else 1
+            val b = if (it % 2 == 0) -1 else 1
+            val post = BRIDGE_CENTER + BRIDGE_ALONG * (a * BRIDGE_HALF_LEN * .34f) +
+                BRIDGE_RIGHT * (b * (BRIDGE_HALF_W - .06f))
+            val u = (410..590).minBy { i -> (sampleStream(i * .001f).first - post).length() } * .001f
+            val (p, dir) = sampleStream(u)
+            val delta = post - p
+            Pile(post, (delta.y * dir.x - delta.x * dir.y) / streamWidth(u))
+        }
+
         // Compute bridge base elevation from both bank abutments (before stream carving)
         val southBank = BRIDGE_CENTER - BRIDGE_ALONG * BRIDGE_HALF_LEN
         val northBank = BRIDGE_CENTER + BRIDGE_ALONG * BRIDGE_HALF_LEN
@@ -522,23 +554,26 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
                 evalRawGroundHeight(northBank.x, northBank.y, distToPath(northBank.x, northBank.y))
             )
 
-        for (iz in 0 until gridSize) {
-            val z = -extent + iz.toFloat() / (gridSize - 1) * 2f * extent
-            for (ix in 0 until gridSize) {
-                val x = -extent + ix.toFloat() / (gridSize - 1) * 2f * extent
-                val dPath = distToPath(x, z)
-                val dStream = distToStream(x, z)
-                val dClear = max(0f, hypot(x - CLEARING.x, z - CLEARING.z) - 18f)
-                val idx = ix + iz * gridSize
-                corridorDistGrid[idx] = min(dPath, dClear)
-                streamDistGrid[idx] = dStream
-                heights[idx] = evalHeight(x, z, dPath, dStream)
-                val jitter = PerlinNoise.noise2D(x * 0.9f, z * 0.9f) * 0.35f + PerlinNoise.noise2D(x * 0.23f, z * 0.23f) * 0.5f
-                wayMask[idx] = 1f - smoothstep(0.75f, 1.9f, dPath + jitter)
-                clearMask[idx] = evalClearing(x, z)
-                val bankMoss = smoothstep(5.5f, 2.0f, dStream) * 0.45f
-                mossMask[idx] = clamp01(0.5f + 0.6f * PerlinNoise.noise2D(x / 17f + 9f, z / 17f) +
-                    0.3f * PerlinNoise.noise2D(x / 5f, z / 5f + 4f) + bankMoss)
+        archive.fields("wood_field_$gridSize", heights, wayMask, clearMask, mossMask,
+            corridorDistGrid, streamDistGrid) {
+            for (iz in 0 until gridSize) {
+                val z = -extent + iz.toFloat() / (gridSize - 1) * 2f * extent
+                for (ix in 0 until gridSize) {
+                    val x = -extent + ix.toFloat() / (gridSize - 1) * 2f * extent
+                    val dPath = distToPath(x, z)
+                    val dStream = distToStream(x, z)
+                    val dClear = max(0f, hypot(x - CLEARING.x, z - CLEARING.z) - 18f)
+                    val idx = ix + iz * gridSize
+                    corridorDistGrid[idx] = min(dPath, dClear)
+                    streamDistGrid[idx] = dStream
+                    heights[idx] = evalHeight(x, z, dPath, dStream)
+                    val jitter = PerlinNoise.noise2D(x * 0.9f, z * 0.9f) * 0.35f + PerlinNoise.noise2D(x * 0.23f, z * 0.23f) * 0.5f
+                    wayMask[idx] = 1f - smoothstep(0.75f, 1.9f, dPath + jitter)
+                    clearMask[idx] = evalClearing(x, z)
+                    val bankMoss = smoothstep(5.5f, 2.0f, dStream) * 0.45f
+                    mossMask[idx] = clamp01(0.5f + 0.6f * PerlinNoise.noise2D(x / 17f + 9f, z / 17f) +
+                        0.3f * PerlinNoise.noise2D(x / 5f, z / 5f + 4f) + bankMoss)
+                }
             }
         }
 
@@ -572,7 +607,7 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
         canopyBlockers = blockers
 
         // Bake dappled diagonal golden sunbeams & plum trunk/crown shadows!
-        bakeWoodShadows()
+        archive.fields("wood_shade_$gridSize", shadowMap) { bakeWoodShadows() }
 
         spawn = Vec3(0f, heightAt(0f, 78f), 78f)
         viewpoints = listOf(
@@ -638,13 +673,65 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
         val a = streamPoints[i]
         val b = streamPoints[i + 1]
         val pos = Vec2(lerp(a.x, b.x, t), lerp(a.y, b.y, t))
-        val dir = Vec2(b.x - a.x, b.y - a.y).normalized()
+        val dir = (tangents[i] * (1f - t) + tangents[i + 1] * t).normalized()
         return pos to dir
     }
 
-    /** Smooth continuous water surface elevation sitting cleanly below mossy stream banks. */
+    // A single sloping plane exactly interpolates across every drawn water triangle.
+    // Both x and z increase downstream. No nearest-trail scan in the particle loop.
     fun streamWaterHeightAt(x: Float, z: Float): Float =
-        evalRawGroundHeight(x, z, distToPath(x, z)) - 0.24f
+        bridgeBaseY - .34f - .015f * (x - BRIDGE_CENTER.x) - .013f * (z - BRIDGE_CENTER.y)
+
+    val streamNormal = Vec3(.015f, 1f, .013f).normalized()
+
+    fun streamWidth(u: Float) = STREAM_HALF_W * (1f + .105f * sin(u * 11f + .5f))
+
+    private val baySection by lazy { sampleStream(BAY_U) }
+
+    /** Intersect the hand ray with the vertical cross-section through both
+     * ring centres. A seated hand may be almost level with the water. */
+    fun baySteering(origin: Vec3, direction: Vec3): Float? {
+        if (!origin.isFinite() || !direction.isFinite()) return null
+        val (center, tangent) = baySection
+        val forward = direction.x * tangent.x + direction.z * tangent.y
+        if (abs(forward) < .0001f) return null
+        val dx = center.x - origin.x
+        val dz = center.y - origin.z
+        val t = (dx * tangent.x + dz * tangent.y) / forward
+        if (t <= 0f) return null
+        val x = t * direction.x - dx
+        val z = t * direction.z - dz
+        val side = z * tangent.x - x * tangent.y
+        val reach = streamWidth(BAY_U) * BAY_OFFSET
+        // Absorb only floating point round-off at the two endpoints.
+        return if (abs(side) >= reach - .0001f) sign(side) else side / reach
+    }
+
+    /** Push a streamline sideways before the two submerged pairs of timber piles. */
+    fun flowPoint(u: Float, fraction: Float, lane: Float = fraction): Vec3 {
+        val (center, tangent) = sampleStream(u)
+        val width = streamWidth(u)
+        var lateral = width * fraction.coerceIn(-.91f, .91f)
+        if (u in .41f.. .59f) {
+            for ((post, split) in piles) {
+                val dx = post.x - center.x
+                val dz = post.y - center.y
+                val along = dx * tangent.x + dz * tangent.y
+                val side = -dx * tangent.y + dz * tangent.x
+                val route = when {
+                    split > .70f -> -1f
+                    split < -.70f -> 1f
+                    lane < split -> -1f
+                    else -> 1f
+                }
+                val deflection = (.32f - (lateral - side) * route).coerceAtLeast(0f)
+                lateral += route * deflection * smoothstep(1.43f, .23f, abs(along))
+            }
+        }
+        val x = center.x - tangent.y * lateral
+        val z = center.y + tangent.x * lateral
+        return Vec3(x, streamWaterHeightAt(x, z), z)
+    }
 
     fun bridgeLocalCoords(x: Float, z: Float): Vec2 {
         val dx = x - BRIDGE_CENTER.x
@@ -705,8 +792,9 @@ class AutumnTerrain(val gridSize: Int = 193) : TerrainField {
 
     private fun evalHeight(x: Float, z: Float, dPath: Float, dStream: Float): Float {
         val raw = evalRawGroundHeight(x, z, dPath)
-        val carve = 0.62f * smoothstep(STREAM_HALF_W + 1.35f, 0.85f, dStream)
-        return raw - carve
+        if (dStream > 7f) return raw
+        val bed = streamWaterHeightAt(x, z) + lerp(-.68f, .42f, smoothstep(1.65f, 4f, dStream))
+        return lerp(bed, raw, smoothstep(4f, 7f, dStream))
     }
 
     private fun generateTrees(): List<TreeSpec> {

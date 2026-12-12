@@ -35,6 +35,7 @@ import com.riba2534.abyssalgarden.AbyssalUiState
 import com.riba2534.abyssalgarden.garden.AppMode
 import com.riba2534.abyssalgarden.garden.DetailTier
 import com.riba2534.abyssalgarden.garden.TorchMode
+import com.riba2534.abyssalgarden.garden.WhaleSong.Stage
 
 private val OceanGlassBg = Color(0xCC041521)
 private val OceanPanelEdge = Color(0x885CEEFF)
@@ -244,7 +245,7 @@ fun MenuPanel(ui: AbyssalUiState) {
                             contentColor = Color.White,
                         ),
                     ) {
-                        Text("转向:${ui.turnMode.labelZh}", fontSize = 12.sp)
+                        Text(ui.turnMode.shortLabelZh, fontSize = 12.sp)
                     }
                     Button(
                         onClick = { AbyssalController.cycleSteerMode() },
@@ -254,7 +255,7 @@ fun MenuPanel(ui: AbyssalUiState) {
                             contentColor = BioCyan,
                         ),
                     ) {
-                        Text("导向:${ui.steerMode.labelZh}", fontSize = 12.sp)
+                        Text(ui.steerMode.shortLabelZh, fontSize = 12.sp)
                     }
                     Button(
                         onClick = { AbyssalController.cycleTorchMode() },
@@ -264,7 +265,7 @@ fun MenuPanel(ui: AbyssalUiState) {
                             contentColor = OceanText,
                         ),
                     ) {
-                        Text("探灯:${ui.torchMode.labelZh}", fontSize = 12.sp)
+                        Text(ui.torchMode.shortLabelZh, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(4.dp))
                     DetailTier.entries.forEach { tier ->
@@ -302,8 +303,16 @@ fun MenuPanel(ui: AbyssalUiState) {
                     }
                 }
 
-                if (ui.toast.isNotEmpty()) {
-                    ToastBanner(ui.toast)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DiveButton(if (ui.songStage == Stage.FREE) "鲸歌寻舱" else "重新寻舱", true) {
+                        AbyssalController.startSong(false)
+                    }
+                    DiveButton("单手寻舱") { AbyssalController.startSong(true) }
+                    DiveButton(if (ui.slowSwim) "慢游中" else "慢游", ui.slowSwim) { AbyssalController.toggleSlow() }
+                    DiveButton(if (ui.directed) "巡游随航转向" else "巡游自由看", ui.directed) {
+                        AbyssalController.toggleDirected()
+                    }
+                    if (ui.songStage != Stage.FREE) DiveButton("结束寻舱") { AbyssalController.leaveSong() }
                 }
             }
 
@@ -311,6 +320,18 @@ fun MenuPanel(ui: AbyssalUiState) {
             ControllerGuideCard()
         }
     }
+}
+
+@Composable
+private fun DiveButton(label: String, active: Boolean = false, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        contentPadding = CompactPad,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (active) OceanActiveBg else OceanChipBg,
+            contentColor = if (active) Color.White else BioCyan,
+        ),
+    ) { Text(label, fontSize = 12.sp) }
 }
 
 @Composable
@@ -481,12 +502,13 @@ fun HudDockPanel(ui: AbyssalUiState) {
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             // Optional live Toast status banner (renders interactive feedback without blocking center view)
-            if (ui.toast.isNotEmpty()) {
+            val message = ui.songHint.ifEmpty { ui.toast }
+            if (message.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    ToastBanner(ui.toast)
+                    ToastBanner(message)
                 }
             }
 
@@ -500,7 +522,9 @@ fun HudDockPanel(ui: AbyssalUiState) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val title = if (ui.closeUpActive) {
+                    val title = if (ui.songStage != Stage.FREE) {
+                        "鲸歌寻舱"
+                    } else if (ui.closeUpActive) {
                         "生物特写"
                     } else {
                         "VP${ui.currentViewpoint.id} ${ui.currentViewpoint.titleZh}"
@@ -616,7 +640,32 @@ fun HudDockPanel(ui: AbyssalUiState) {
             }
 
             // Bottom row: toggles cleanly between Viewpoints 1-6+CloseUp and compact Keymap Cheat Sheet
-            if (ui.showKeyGuide) {
+            if (!ui.showKeyGuide && ui.songStage != Stage.FREE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (ui.songStage) {
+                        Stage.SECOND, Stage.GUIDE -> {
+                            DiveButton(if (ui.gliding) "手动接管" else "自动跟游", true) { AbyssalController.toggleGlide() }
+                            Text("摇杆游动可随时接管", color = OceanText, fontSize = 12.sp)
+                        }
+                        Stage.BLOOM -> {
+                            if (ui.gliding || ui.canExitHold) {
+                                DiveButton(if (ui.gliding) "手动接管" else "跟游出舱", true) { AbyssalController.toggleGlide() }
+                            } else {
+                                DiveButton("回鲸尾看鱼群", true) { AbyssalController.selectViewpoint(1) }
+                            }
+                            DiveButton("再玩一轮") { AbyssalController.startSong(false) }
+                        }
+                        Stage.LISTEN, Stage.REPLY -> Text("听三声后按节奏回奏", color = OceanText, fontSize = 12.sp)
+                        else -> Text("在两处探测沉船回声", color = OceanText, fontSize = 12.sp)
+                    }
+                    DiveButton("单手重玩") { AbyssalController.startSong(true) }
+                    DiveButton("自由探索") { AbyssalController.leaveSong() }
+                }
+            } else if (ui.showKeyGuide) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

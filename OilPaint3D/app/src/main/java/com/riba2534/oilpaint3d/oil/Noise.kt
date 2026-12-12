@@ -1,3 +1,5 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
 import kotlin.math.PI
@@ -9,7 +11,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Deterministic LCG PRNG ported 1:1 from original JS `Hb(seed)`:
+ * Deterministic LCG PRNG adapted from original JS `Hb(seed)`:
  * `t = (Math.imul(t, 1664525) + 1013904223) >>> 0; return t / 4294967296`.
  */
 class LcgRng(seed: Long) {
@@ -58,7 +60,7 @@ object OilHash {
 }
 
 /**
- * 2D Perlin/gradient noise ported 1:1 from original JS `Vb(x, y)` (permutation seed 20261110).
+ * 2D Perlin/gradient noise adapted from original JS `Vb(x, y)` (permutation seed 20261110).
  * Ensures identical terrain topography, mountain horns, ridge crests, and tree distribution.
  */
 object PerlinNoise {
@@ -99,7 +101,7 @@ object PerlinNoise {
 }
 
 /**
- * 4-channel tileable multi-octave value noise table ported 1:1 from original `Eb(256, 7)`.
+ * 4-channel tileable multi-octave value noise table adapted from original `Eb(256, 7)`.
  */
 class NoiseTable(val size: Int = 256, seed: Long = 7L) {
     private val data = FloatArray(size * size * 4)
@@ -144,6 +146,38 @@ class NoiseTable(val size: Int = 256, seed: Long = 7L) {
             for (i in buf.indices) {
                 data[i * 4 + ch] = (buf[i] - lo) * inv
             }
+        }
+    }
+
+    /** Two adjacent rows for one fixed vertical coordinate. Extend each by
+     * the wrapped first texel. Blend horizontally first, as in sample(). */
+    internal class Row(table: NoiseTable, v: Float, channel: Int) {
+        private val size = table.size
+        private val top = FloatArray(size + 1)
+        private val bottom = FloatArray(size + 1)
+        private val ty: Float
+
+        init {
+            require(size > 0 && (size and (size - 1)) == 0 && channel in 0..3 && v.isFinite())
+            val y = fract(v) * size
+            val iy = y.toInt()
+            ty = y - iy
+            val row0 = (iy and (size - 1)) * size
+            val row1 = ((iy + 1) and (size - 1)) * size
+            for (i in 0..size) {
+                val x = i and (size - 1)
+                top[i] = table.data[(row0 + x) * 4 + channel]
+                bottom[i] = table.data[(row1 + x) * 4 + channel]
+            }
+        }
+
+        fun sample(u: Float): Float {
+            val x = fract(u) * size
+            // A tiny negative u can round fract(u) to 1. Keep tx before wrapping.
+            val ix = x.toInt()
+            val tx = x - ix
+            val i = ix and (size - 1)
+            return lerp(lerp(top[i], top[i + 1], tx), lerp(bottom[i], bottom[i + 1], tx), ty)
         }
     }
 

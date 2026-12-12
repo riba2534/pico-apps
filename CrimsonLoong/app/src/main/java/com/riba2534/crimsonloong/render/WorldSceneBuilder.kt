@@ -16,16 +16,19 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Transform
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.AtmosphereState
 import com.riba2534.crimsonloong.core.ClothFlutterData
 import com.riba2534.crimsonloong.core.DragonTrack
 import com.riba2534.crimsonloong.core.FilmAnchors
 import com.riba2534.crimsonloong.core.FilmBeats
-import com.riba2534.crimsonloong.core.ProceduralWonderTextures
+import com.riba2534.crimsonloong.core.Grove
+import com.riba2534.crimsonloong.core.Tree
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.RawCInstRecord
 import com.riba2534.crimsonloong.core.TerrainMeshRefiner
 import com.riba2534.crimsonloong.core.Vec3
+import com.riba2534.crimsonloong.core.WorldStageTransform
 import com.riba2534.crimsonloong.core.clamp
 import com.riba2534.crimsonloong.core.lerp
 import com.riba2534.crimsonloong.core.pulse
@@ -53,6 +56,7 @@ class CrimsonWorldRefs(
     val mapleGoldMat: UnlitMaterial,
     val pineMat: UnlitMaterial,
     val cliffVineMat: UnlitMaterial,
+    val grove: GroveRenderer,
     val lakeMat: PhysicallyBasedMaterial,
     val lakeShimmerMat: UnlitMaterial,
     val lakeShimmerSleeve: ScrollingJetSleeve,
@@ -82,6 +86,18 @@ class CrimsonWorldRefs(
     private var lastLanternGlow = -1f
     private var lastPlungeAlphaA = -1f
     private var lastPlungeAlphaB = -1f
+    private var placement: WorldStageTransform? = null
+
+    /** These roots have one writer for the lifetime of this world. Never use
+     * a motion threshold: even the smallest tracked translation moves the sky. */
+    fun place(stage: WorldStageTransform) {
+        val previous = placement
+        if (stage.worldPos != previous?.worldPos) worldRoot.transform().setPosition(stage.worldPos.sdk())
+        if (stage.worldQuat != previous?.worldQuat) worldRoot.transform().setQuaternion(stage.worldQuat.sdk())
+        if (stage.skyPos != previous?.skyPos) skyRoot.transform().setPosition(stage.skyPos.sdk())
+        if (stage.skyQuat != previous?.skyQuat) skyRoot.transform().setQuaternion(stage.skyQuat.sdk())
+        placement = stage
+    }
 
     fun updateAtmosphere(
         atm: AtmosphereState,
@@ -122,7 +138,7 @@ class CrimsonWorldRefs(
         }
 
         val combinedStormFlash = atm.stormFlash + clamp(extraLightningFlash, 0f, 1.5f)
-        val flashAlpha = clamp(combinedStormFlash * 0.32f + atm.blastWhite * 0.76f, 0f, 0.90f)
+        val flashAlpha = clamp(combinedStormFlash * 0.19f + atm.blastWhite * 0.41f, 0f, 0.60f)
         val showFlash = flashAlpha > 0.008f
         if (flashSkyEntity.selfEnabled != showFlash) flashSkyEntity.enabled = showFlash
         if (showFlash && abs(flashAlpha - lastFlashAlpha) > 0.015f) {
@@ -250,8 +266,9 @@ object WorldSceneBuilder {
     private const val TAG = "CrimsonWorld"
 
     private class DecodedAssets(
-        val meshes: Map<String, ReadyMesh>,
+        val meshes: Map<String, ParsedCMesh>,
         val insts: Map<String, List<MeshInstancesResource.Instance>>,
+        val trees: List<Tree>,
         val lanternRecords: List<RawCInstRecord>,
         val clothFlutter: ClothFlutterData,
         val redTrack: DragonTrack,
@@ -261,23 +278,32 @@ object WorldSceneBuilder {
 
     suspend fun build(
         context: Context,
+        onSkyReady: (Entity) -> Unit,
         onProgress: (Float, String) -> Unit,
     ): CrimsonWorldRefs {
-        val t0 = SystemClock.elapsedRealtime()
+        val matFactory = PbrMaterialFactory(context.assets)
+        return try {
+            assemble(context, matFactory, onSkyReady, onProgress)
+        } catch (failure: Throwable) {
+            matFactory.closeAll()
+            throw failure
+        }
+    }
+
+    private suspend fun assemble(
+        context: Context,
+        matFactory: PbrMaterialFactory,
+        onSkyReady: (Entity) -> Unit,
+        onProgress: (Float, String) -> Unit,
+    ): CrimsonWorldRefs {
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         onProgress(0.05f, "正在解析赤龍圣谷高精度三维网格与轨线…")
 
         val decoded = withContext(Dispatchers.Default) {
             val am = context.assets
-            // Load cliff + moss raw meshes first to seal the 7 left-cliff holes, fix windings & harmonize moss UVs!
             val rawCliff = BinaryMeshLoader.loadRawCMesh(am, "meshes/rock_cliff.cmesh")
             val rawMoss = BinaryMeshLoader.loadRawCMesh(am, "meshes/rock_moss.cmesh")
-            val patchReport = TerrainMeshRefiner.patchCliffHolesAndWinding(rawCliff, rawMoss)
-            val harmonizedMoss = TerrainMeshRefiner.harmonizeMossMesh(rawMoss)
-            Log.i(
-                TAG,
-                "Terrain refined: sealed ${patchReport.holesSealed} cliff holes (+${patchReport.trianglesAdded} tris), " +
-                    "fixed ${patchReport.flippedTrianglesFixed} flipped tris",
-            )
+            val trees = Grove.pair { BinaryMeshLoader.loadRawCInst(am, "meshes/flora_$it.cinst") }
 
             // Analyze arch_cloth connected banners for real-time top-anchored wind flutter
             val rawCloth = BinaryMeshLoader.loadRawCMesh(am, "meshes/arch_cloth.cmesh")
@@ -293,52 +319,50 @@ object WorldSceneBuilder {
                 "dragon_frill_r", "dragon_frill_l", "dragon_lid_u", "dragon_lid_l",
                 "dragon_leg_r", "dragon_leg_l", "dragon_mane_head",
             )
-            val meshes = LinkedHashMap<String, ReadyMesh>(staticMeshKeys.size + 2)
-            val parsedCliff = ParsedCMesh.fromRaw(patchReport.patchedCliff)
-            val parsedMoss = ParsedCMesh.fromRaw(harmonizedMoss)
-            meshes["rock_cliff"] = ReadyMesh(parsedCliff.toMeshModel(), parsedCliff.boundingBox())
-            meshes["rock_moss"] = ReadyMesh(parsedMoss.toMeshModel(), parsedMoss.boundingBox())
+            val meshes = LinkedHashMap<String, ParsedCMesh>(staticMeshKeys.size + 2)
+            meshes["rock_cliff"] = ParsedCMesh.fromRaw(rawCliff)
+            meshes["rock_moss"] = ParsedCMesh.fromRaw(rawMoss)
             for (k in staticMeshKeys) {
-                val parsed = BinaryMeshLoader.loadCMeshBytes(am, "meshes/$k.cmesh")
-                meshes[k] = ReadyMesh(parsed.toMeshModel(), parsed.boundingBox())
+                val raw = BinaryMeshLoader.loadRawCMesh(am, "meshes/$k.cmesh")
+                if (k.startsWith("flora_")) {
+                    val far = Grove.distant(raw, k.endsWith("_fol"), k.contains("pine"))
+                    meshes["${k}_far"] = ParsedCMesh.fromRaw(far)
+                    if (BuildConfig.DEBUG) Log.i(TAG, "$k triangles=${raw.indexCount / 3} far=${far.indexCount / 3}")
+                }
+                meshes[k] = ParsedCMesh.fromRaw(raw)
             }
 
             val lanternRecords = BinaryMeshLoader.loadRawCInst(am, "meshes/arch_lanterns.cinst")
             val insts = LinkedHashMap<String, List<MeshInstancesResource.Instance>>()
             insts["arch_lanterns"] = BinaryMeshLoader.toMeshInstances(lanternRecords, "lan")
-            // Fuller autumn maple & Huangshan pine foliage with invalid y=-900 sentinels stripped automatically!
-            insts["flora_maple_crimson"] = BinaryMeshLoader.loadCInst(am, "meshes/flora_maple_crimson.cinst", "mc", stride = 2, scaleMul = 1.34f)
-            insts["flora_maple_gold"] = BinaryMeshLoader.loadCInst(am, "meshes/flora_maple_gold.cinst", "mg", stride = 2, scaleMul = 1.34f)
-            insts["flora_maple_trunks"] = BinaryMeshLoader.loadCInst(am, "meshes/flora_maple_trunks.cinst", "mt", stride = 2, scaleMul = 1.15f)
-            insts["flora_pine"] = BinaryMeshLoader.loadCInst(am, "meshes/flora_pine.cinst", "pf", stride = 3, scaleMul = 1.22f)
-            insts["flora_pine_trunks"] = BinaryMeshLoader.loadCInst(am, "meshes/flora_pine_trunks.cinst", "pt", stride = 3, scaleMul = 1.12f)
-            insts["dragon_head_mane"] = BinaryMeshLoader.loadCInst(am, "meshes/dragon_head_mane.cinst", "hm", stride = 2, scaleMul = 1.22f)
+            insts["vines"] = BinaryMeshLoader.loadCInst(am, "meshes/cliff_vines.cinst", "vine")
+            insts["dragon_head_mane"] = BinaryMeshLoader.loadCInst(am, "meshes/dragon_head_mane.cinst", "hm", scaleMul = 1.16f)
             insts["dragon_jaw_mane"] = BinaryMeshLoader.loadCInst(am, "meshes/dragon_jaw_mane.cinst", "jm", scaleMul = 1.10f)
 
             val redTrack = DragonTrack.parse(am.open("meshes/dragon_anim_red.canm").use { it.readBytes() })
             val whiteTrack = DragonTrack.parse(am.open("meshes/dragon_anim_white.canm").use { it.readBytes() })
             val anchors = FilmAnchors.parseJson(am.open("meshes/dragon_rails.json").bufferedReader().use { it.readText() })
-            DecodedAssets(meshes, insts, lanternRecords, clothFlutter, redTrack, whiteTrack, anchors)
+            DecodedAssets(meshes, insts, trees, lanternRecords, clothFlutter, redTrack, whiteTrack, anchors)
         }
-        val tDecode = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Decoded ${decoded.meshes.size} meshes & 2 CANM tracks in ${tDecode - t0} ms")
+        val tDecode = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Decoded ${decoded.meshes.size} meshes & 2 CANM tracks in ${tDecode - t0} ms")
         onProgress(0.25f, "正在构建高清暮云苍穹与立体光影…")
         yield()
 
-        val matFactory = PbrMaterialFactory(context.assets)
         val meshRes = HashMap<String, MeshResource>(decoded.meshes.size)
         var builtCount = 0
         for ((k, parsed) in decoded.meshes) {
             meshRes[k] = matFactory.track(BinaryMeshLoader.buildMeshResource(parsed, k))
             builtCount++
             if (builtCount % 4 == 0) {
-                onProgress(0.25f + 0.25f * (builtCount.toFloat() / decoded.meshes.size), "正在上传高清三维几何 ($builtCount/${decoded.meshes.size})…")
+                onProgress(0.25f + 0.06f * (builtCount.toFloat() / decoded.meshes.size), "正在上传高清三维几何 ($builtCount/${decoded.meshes.size})…")
                 yield()
             }
         }
 
         // ---- 1) Volumetric Cloud Sky Domes (proven Bitmap -> TextureResource.create + depthWrite = true) ----
-        onProgress(0.54f, "正在展开暮云天穹与雷暴穹顶…")
+        if (BuildConfig.DEBUG) Log.i(TAG, "rawMesh uploadMs=${SystemClock.elapsedRealtime() - tDecode}")
+        onProgress(0.32f, "正在展开暮云天穹与雷暴穹顶…")
         yield()
         val skyRoot = Entity().apply { setName("sky_root") }
         val duskSkyMesh = matFactory.track(BinaryMeshLoader.createSkySphere(380f, 40, 80, "sky_dusk_dome"))
@@ -353,7 +377,11 @@ object WorldSceneBuilder {
             applyToneMapping = false,
             repeat = false,
         )
-        yield()
+        val duskSkyEntity = ModelEntity(duskSkyMesh, duskSkyMat).apply { setName("sky_dusk") }
+        skyRoot.addChild(duskSkyEntity)
+        onSkyReady(skyRoot)
+        if (BuildConfig.DEBUG) Log.i(TAG, "Interactive sky readyMs=${SystemClock.elapsedRealtime() - t0}")
+        matFactory.warmTextures(onProgress)
         val stormSkyOpaqueMat = matFactory.createUnlit(
             texturePath = "sky/sky_storm.png",
             blending = BlendingMode.OPAQUE,
@@ -378,7 +406,6 @@ object WorldSceneBuilder {
             depthWrite = false,
             applyToneMapping = false,
         )
-        val duskSkyEntity = ModelEntity(duskSkyMesh, duskSkyMat).apply { setName("sky_dusk") }
         val stormSkyOpaqueEntity = ModelEntity(duskSkyMesh, stormSkyOpaqueMat).apply {
             setName("sky_storm_opaque")
             enabled = false
@@ -391,7 +418,6 @@ object WorldSceneBuilder {
             setName("sky_flash")
             enabled = false
         }
-        skyRoot.addChild(duskSkyEntity)
         skyRoot.addChild(stormSkyOpaqueEntity)
         skyRoot.addChild(stormSkyFadeEntity)
         skyRoot.addChild(flashSkyEntity)
@@ -407,18 +433,18 @@ object WorldSceneBuilder {
             normalPath = "textures/rock_normal.png",
             roughnessPath = "textures/rock_roughness.png",
             baseColor = Color4(0.84f, 0.80f, 0.76f, 1f),
-            normalScale = 1.35f,
-            metallic = 0.02f,
+            normalScale = 0.71f,
+            metallic = 0f,
             repeat = true,
         )
         // Harmonized weathered-sandstone + mountain lichen + fallen autumn leaves PBR (eradicates stark green cliff triangles!)
-        val blendedMossTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateRockMossBlended())
+        val blendedMossTex = matFactory.procedural("rock_moss_blended")
         val rockMossMat = matFactory.createPbr(
             normalPath = "textures/rock_normal.png",
             roughnessPath = "textures/rock_roughness.png",
             baseColor = Color4(0.86f, 0.84f, 0.79f, 1f),
-            normalScale = 1.15f,
-            metallic = 0.01f,
+            normalScale = 0.57f,
+            metallic = 0f,
             repeat = true,
         ).apply {
             setBaseColorTextureParameter(matFactory.param(blendedMossTex, repeat = true))
@@ -475,7 +501,7 @@ object WorldSceneBuilder {
         )
         val archPaperMat = matFactory.createUnlit(
             texturePath = "textures/arch_paper_emissive.png",
-            baseColor = Color4(1.36f, 1.04f, 0.70f, 1f),
+            baseColor = Color4(.92f, .86f, .79f, 1f),
             blending = BlendingMode.OPAQUE,
             culling = MaterialCullingMode.NONE,
             repeat = true,
@@ -516,7 +542,7 @@ object WorldSceneBuilder {
         worldRoot.addChild(ModelEntity(meshRes.getValue("arch_roof"), archRoofMat).apply { setName("arch_roof") })
         worldRoot.addChild(ModelEntity(meshRes.getValue("arch_stone"), archStoneMat).apply { setName("arch_stone") })
         worldRoot.addChild(ModelEntity(meshRes.getValue("arch_paper"), archPaperMat).apply { setName("arch_paper") })
-        // Dynamic wind-fluttering golden banners, gate streamers & pavilion curtains (154 connected pieces!)
+        // Dynamic wind-fluttering golden banners, gate streamers & pavilion curtains (108 connected pieces)
         val clothMesh = matFactory.track(BinaryMeshLoader.createDynamicClothMesh(decoded.clothFlutter, "arch_cloth_dynamic"))
         worldRoot.addChild(ModelEntity(clothMesh, archClothMat).apply { setName("arch_cloth") })
         worldRoot.addChild(ModelEntity(meshRes.getValue("arch_cord"), archCordMat).apply { setName("arch_cord") })
@@ -528,7 +554,7 @@ object WorldSceneBuilder {
         })
 
         // Batched volumetric golden lantern & warm temple-window glow halos (1 Entity, 1 Draw Call, 0 extra PointLights!)
-        val lanternHaloTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateLanternHalo())
+        val lanternHaloTex = matFactory.procedural("lantern_halo")
         val lanternHaloMat = matFactory.createUnlitWithTexture(
             texture = lanternHaloTex,
             baseColor = Color4(0.68f, 0.42f, 0.14f, 1f),
@@ -539,7 +565,7 @@ object WorldSceneBuilder {
         )
         val haloSpecs = ArrayList<Pair<Vec3, Float>>(decoded.lanternRecords.size + 6)
         for (rec in decoded.lanternRecords) {
-            val r = clamp((rec.scale.x + rec.scale.y) * 0.5f * 1.65f, 1.25f, 2.65f)
+            val r = clamp((rec.scale.x + rec.scale.y) * 0.5f * 1.35f, 1.0f, 2.15f)
             haloSpecs.add(Vec3(rec.pos.x, rec.pos.y + 0.10f, rec.pos.z) to r)
         }
         // Subtle warm golden window aura tucked into temple bays (kept well clear of the central 「赤龍」 plaque!)
@@ -591,7 +617,7 @@ object WorldSceneBuilder {
             roughness = 0.85f,
             repeat = true,
         )
-        val cliffVineTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateCliffVine())
+        val cliffVineTex = matFactory.procedural("cliff_vine")
         val cliffVineMat = matFactory.createUnlitWithTexture(
             texture = cliffVineTex,
             baseColor = Color4(0.92f, 0.94f, 0.84f, 1f),
@@ -602,24 +628,15 @@ object WorldSceneBuilder {
             opacityThreshold = 0.34f,
         )
 
-        fun addInstanced(name: String, meshKey: String, instKey: String, mat: com.pico.spatial.core.ecs.resource.Material) {
-            val list = decoded.insts.getValue(instKey)
-            if (list.isEmpty()) return
-            val res = matFactory.track(MeshInstancesResource.create(name, list))
-            worldRoot.addChild(Entity().apply {
-                setName(name)
-                components.set(ModelComponent(meshRes.getValue(meshKey), mat).apply { meshInstances = res })
-            })
-        }
-        addInstanced("flora_maple_crimson", "flora_maple_fol", "flora_maple_crimson", mapleCrimsonMat)
-        addInstanced("flora_maple_gold", "flora_maple_fol", "flora_maple_gold", mapleGoldMat)
-        addInstanced("flora_maple_trunks", "flora_maple_trunk", "flora_maple_trunks", barkMat)
-        addInstanced("flora_pine", "flora_pine_fol", "flora_pine", pineMat)
-        addInstanced("flora_pine_trunks", "flora_pine_trunk", "flora_pine_trunks", barkMat)
+        val grove = GroveRenderer(
+            worldRoot, decoded.trees, meshRes,
+            mapOf("crimson" to mapleCrimsonMat, "gold" to mapleGoldMat, "pine" to pineMat,
+                "maple_trunk" to barkMat, "pine_trunk" to barkMat),
+            matFactory,
+        )
 
-        // Lush hanging cliff vines draped along right canyon cliff ledges, waterfall rim & lakeside rock pedestals
         val vineMesh = matFactory.track(BinaryMeshLoader.createHangingCrossQuad(4.2f, 6.2f, "cliff_vine_quad"))
-        val vineInstances = buildCliffVineInstances()
+        val vineInstances = decoded.insts.getValue("vines")
         val vineInstRes = matFactory.track(MeshInstancesResource.create("flora_cliff_vines", vineInstances))
         worldRoot.addChild(Entity().apply {
             setName("flora_cliff_vines")
@@ -646,14 +663,12 @@ object WorldSceneBuilder {
             transform().setPosition(Vector3(0f, 0.05f, 24f))
         })
 
-        // Animated shimmering caustic reflection veil floating 0.07m over the emerald lake (169 verts, ADD)
-        val lakeShimmerSleeve = BinaryMeshLoader.createDynamicScrollingPlaneXZ(
-            width = 160f,
-            depth = 190f,
-            uvTileX = 14f,
-            uvTileZ = 16f,
-            segsX = 12,
-            segsZ = 12,
+        // Only the edge falloff needs subdivision. UVs are affine on the flat interior.
+        val lakeShimmerSleeve = BinaryMeshLoader.createLakeShimmer(
+            width = 112f,
+            depth = 142f,
+            uvTileX = 10f,
+            uvTileZ = 12f,
             name = "emerald_lake_shimmer",
         )
         matFactory.track(lakeShimmerSleeve.mesh)
@@ -672,7 +687,7 @@ object WorldSceneBuilder {
         })
 
         // Two out-of-phase expanding frothy plunge-pool foam ripple rings at the waterfall foot!
-        val rippleTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateWaterRippleRing())
+        val rippleTex = matFactory.procedural("water_ripple_ring")
         val plungeMesh = matFactory.track(BinaryMeshLoader.createQuadXY(1.0f, 1.0f, "waterfall_plunge_ring"))
         val plungeRingAMat = matFactory.createUnlitWithTexture(
             texture = rippleTex,
@@ -715,7 +730,7 @@ object WorldSceneBuilder {
             depthWrite = false,
             opacity = 0.68f,
         )
-        val waterfallSheets = listOf(-0.20f, 0.25f).mapIndexed { i, dz ->
+        val waterfallSheets = listOf(0f).mapIndexed { i, dz ->
             ModelEntity(fallMesh, fallMat).apply {
                 setName("waterfall_$i")
                 transform().setPosition(Vector3(0f, 9.2f, -7.1f + dz))
@@ -724,7 +739,7 @@ object WorldSceneBuilder {
         }
         val waterfallFlowSleeve = BinaryMeshLoader.createDynamicWaterfallMesh("waterfall_flow_dynamic")
         matFactory.track(waterfallFlowSleeve.mesh)
-        val waterfallFlowTex = matFactory.createProceduralTexture(ProceduralWonderTextures.generateWaterfallFlow())
+        val waterfallFlowTex = matFactory.procedural("waterfall_flow")
         val waterfallFlowMat = matFactory.createUnlitWithTexture(
             texture = waterfallFlowTex,
             baseColor = Color4(0.72f, 0.86f, 0.94f, 1f),
@@ -757,9 +772,9 @@ object WorldSceneBuilder {
         yield()
 
         // ---- 6) Sculpted 172m Crimson Loong & 150m White Loong (with recessed molten throat furnace!) ----
-        onProgress(0.84f, "正在唤醒百米赤龍与霜白神龙（2K 法线鳞甲）…")
+        onProgress(0.84f, "正在唤醒百米赤龍与霜白神龙（鳞甲与金鬃）…")
         yield()
-        val eyeSphere = matFactory.track(BinaryMeshLoader.createEyeSphere(0.32f * 2.75f, 16, 24, "dragon_eye_sphere"))
+        val eyeSphere = matFactory.track(BinaryMeshLoader.createEyeSphere(0.752f, 20, 36, "dragon_eye_sphere"))
         // Recessed radius 0.35 * 2.75 (0.9625) mathematically verified 0.00m protrusion under lower jaw!
         val throatSphere = matFactory.track(BinaryMeshLoader.createEyeSphere(0.35f * 2.75f, 12, 18, "dragon_throat_sphere"))
         val sharedDragonMeshes = DragonSharedMeshes(
@@ -808,8 +823,8 @@ object WorldSceneBuilder {
         yield()
         val vfx = VfxSystem(worldRoot, matFactory)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Built full ultra-HD Crimson Loong world in $totalMs ms")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Built Crimson Loong world in $totalMs ms")
         onProgress(1.0f, "赤龍已苏醒")
 
         return CrimsonWorldRefs(
@@ -827,6 +842,7 @@ object WorldSceneBuilder {
             mapleGoldMat = mapleGoldMat,
             pineMat = pineMat,
             cliffVineMat = cliffVineMat,
+            grove = grove,
             lakeMat = lakeMat,
             lakeShimmerMat = lakeShimmerMat,
             lakeShimmerSleeve = lakeShimmerSleeve,
@@ -850,54 +866,4 @@ object WorldSceneBuilder {
         )
     }
 
-    /** Artfully placed trailing cliff ivy curtains softening cliff rims, right mountain ledges & pavilion pedestals. */
-    private fun buildCliffVineInstances(): List<MeshInstancesResource.Instance> {
-        val specs = listOf(
-            // Left pavilion rock pedestal rim (softens stone island top seen in 01/02/06)
-            Triple(Vec3(-11.2f, 5.4f, 32.8f), 0.4f, Vec3(0.95f, 0.78f, 0.95f)),
-            Triple(Vec3(-15.8f, 5.5f, 34.4f), 0.1f, Vec3(1.10f, 0.85f, 1.10f)),
-            Triple(Vec3(-20.4f, 5.4f, 32.0f), -0.5f, Vec3(0.95f, 0.82f, 0.95f)),
-            Triple(Vec3(-10.0f, 5.3f, 27.6f), 1.1f, Vec3(0.90f, 0.72f, 0.90f)),
-            // Waterfall dam cliff rim left & right of sluice arch
-            Triple(Vec3(-6.2f, 20.6f, -7.8f), 0.15f, Vec3(1.25f, 1.45f, 1.25f)),
-            Triple(Vec3(-11.4f, 21.2f, -6.4f), 0.25f, Vec3(1.35f, 1.55f, 1.35f)),
-            Triple(Vec3(6.4f, 20.6f, -7.8f), -0.15f, Vec3(1.25f, 1.45f, 1.25f)),
-            Triple(Vec3(12.2f, 20.8f, -6.2f), -0.30f, Vec3(1.30f, 1.50f, 1.30f)),
-            // Left upper hall cliff ledge face (ledgeL)
-            Triple(Vec3(-17.8f, 24.4f, 3.6f), 0.55f, Vec3(1.35f, 1.75f, 1.35f)),
-            Triple(Vec3(-23.2f, 24.6f, 6.2f), 0.35f, Vec3(1.45f, 1.85f, 1.45f)),
-            Triple(Vec3(-30.5f, 24.8f, 4.8f), 0.20f, Vec3(1.40f, 1.70f, 1.40f)),
-            Triple(Vec3(-14.6f, 24.0f, -1.8f), 0.80f, Vec3(1.20f, 1.55f, 1.20f)),
-            // Right upper hall terrace cliff rim (terR)
-            Triple(Vec3(16.2f, 18.6f, 15.8f), -0.45f, Vec3(1.40f, 1.75f, 1.40f)),
-            Triple(Vec3(22.4f, 18.8f, 20.2f), -0.35f, Vec3(1.45f, 1.80f, 1.45f)),
-            Triple(Vec3(28.8f, 18.8f, 22.8f), -0.25f, Vec3(1.35f, 1.65f, 1.35f)),
-            Triple(Vec3(13.8f, 18.5f, 9.6f), -0.75f, Vec3(1.25f, 1.60f, 1.25f)),
-            // Right mountain slope upper & mid rock ledges (dresses right cliff seen in 01/02/04/05!)
-            Triple(Vec3(35.0f, 36.5f, 46.0f), -0.95f, Vec3(1.85f, 2.25f, 1.85f)),
-            Triple(Vec3(41.5f, 44.0f, 34.0f), -1.10f, Vec3(2.05f, 2.40f, 2.05f)),
-            Triple(Vec3(48.0f, 52.0f, 18.0f), -1.15f, Vec3(2.15f, 2.50f, 2.15f)),
-            Triple(Vec3(52.5f, 48.0f, -4.0f), -1.25f, Vec3(2.10f, 2.45f, 2.10f)),
-            Triple(Vec3(56.0f, 56.0f, -26.0f), -1.30f, Vec3(2.25f, 2.60f, 2.25f)),
-            Triple(Vec3(31.5f, 28.0f, 62.0f), -0.85f, Vec3(1.70f, 2.00f, 1.70f)),
-            Triple(Vec3(38.0f, 34.0f, 26.0f), -1.05f, Vec3(1.80f, 2.10f, 1.80f)),
-            Triple(Vec3(44.5f, 38.0f, 6.0f), -1.20f, Vec3(1.90f, 2.20f, 1.90f)),
-            // Left canyon cliff wall accent vines
-            Triple(Vec3(-26.5f, 32.0f, 52.0f), 1.15f, Vec3(1.85f, 2.35f, 1.85f)),
-            Triple(Vec3(-29.5f, 42.0f, 34.0f), 1.05f, Vec3(2.00f, 2.55f, 2.00f)),
-            Triple(Vec3(-33.5f, 46.0f, 14.0f), 0.95f, Vec3(2.10f, 2.65f, 2.10f)),
-            Triple(Vec3(-24.5f, 22.0f, 68.0f), 1.20f, Vec3(1.65f, 2.10f, 1.65f)),
-            // Hero karst spire ledges
-            Triple(Vec3(12.5f, 56.0f, -55.0f), 0.20f, Vec3(1.60f, 2.10f, 1.60f)),
-            Triple(Vec3(-13.5f, 44.0f, -46.0f), 0.45f, Vec3(1.50f, 1.90f, 1.50f)),
-            Triple(Vec3(-1.5f, 32.0f, -36.5f), -0.15f, Vec3(1.30f, 1.70f, 1.30f)),
-            Triple(Vec3(34.0f, 52.0f, -71.0f), -0.45f, Vec3(1.65f, 2.10f, 1.65f)),
-        )
-        return specs.mapIndexed { idx, (pos, yaw, sc) ->
-            MeshInstancesResource.Instance(
-                "vine_$idx",
-                Transform(pos.sdk(), Quat.fromYaw(yaw).sdk(), sc.sdk()),
-            )
-        }
-    }
 }

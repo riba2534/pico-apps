@@ -7,7 +7,20 @@ import kotlin.math.sin
 /** A pose for the root entity that holds the whole race world. */
 data class RootPose(val position: Vec3, val rotation: Quat, val scale: Float)
 
-enum class ViewMode { CHASE, OVERVIEW }
+enum class ViewMode { CHASE, COCKPIT, OVERVIEW }
+
+/** Still garage views. Set a fixed observation point at recenter and leave head tracking untouched. */
+enum class Garage(val eye: Vec3, val target: Vec3) {
+    BODY(Vec3(2.95f, 1.82f, 3.48f), Vec3(0f, 0.8f, 0f)),
+    DASH(Vec3(0f, 1.1f, 0.25f), Vec3(0f, 0.845f, -0.56f));
+
+    fun pose(s: TrackSample, origin: Vec3, anchor: Vec3, headAtRecenter: Quat): RootPose {
+        val car = Quat.lookRotation(s.forward, s.up)
+        val look = car * Quat.lookRotation(target - eye, Vec3.UP)
+        val rotation = headAtRecenter * look.conjugate()
+        return RootPose(anchor - rotation.rotate(origin + car.rotate(eye)), rotation, 1f)
+    }
+}
 
 /**
  * Computes where the whole world must sit so that a virtual chase camera coincides with the
@@ -15,47 +28,41 @@ enum class ViewMode { CHASE, OVERVIEW }
  */
 class ChaseCamera {
     var mode = ViewMode.CHASE
-    /** World scale in chase view; adjustable with the right thumbstick. */
-    var chaseScale = 0.5f
-    private var camYaw = 0f
-    private var camPos = Vec3.ZERO
+    var distance = 8.9f
+        set(value) { field = value.coerceIn(5.4f, 10f) }
+    var yaw = 0f
+        private set
+    var position = Vec3.ZERO
+        private set
     private var initialized = false
 
-    fun snap(race: Race) {
-        initialized = false
-        update(race, 1f / 60f)
-    }
+    fun snap() { initialized = false }
 
-    /** Chase camera pose in track space. */
-    fun update(race: Race, dt: Float) {
-        val k = race.player
-        val smp = race.track.sampleAt(k.s)
-        val kartPos = race.track.pointAt(k.s, k.d)
-        // heading of the kart's motion in world yaw (0 = facing -Z)
+    /** The camera follows motion, ignoring the bank and the animated shell. No horizontal spring
+     * behind the car: that used to add another three metres of lag at speed. */
+    fun update(k: Kart, smp: TrackSample, dt: Float) {
         val trackYaw = atan2(-smp.forward.x, -smp.forward.z)
-        val targetYaw = trackYaw + k.phi * 0.85f + k.psi * 0.15f
-        val back = 6.5f
-        val height = 2.6f
-        if (!initialized) {
-            camYaw = targetYaw
-        } else {
-            camYaw += wrapAngle(targetYaw - camYaw) * damp(4.5f, dt)
-        }
-        val fwd = Vec3(-sin(camYaw), 0f, -cos(camYaw))
-        val desired = kartPos - fwd * back + Vec3(0f, height, 0f)
-        camPos = if (!initialized) desired else Vec3.lerp(camPos, desired, damp(9f, dt))
+        val cockpit = mode == ViewMode.COCKPIT
+        val lookAhead = (smp.curvature * k.v * 0.13f).coerceIn(-0.18f, 0.18f)
+        val target = trackYaw + k.phi + wrapAngle(k.psi - k.phi) * 0.20f + lookAhead
+        yaw = if (!initialized) target else yaw + wrapAngle(target - yaw) * damp(if (cockpit) 10f else 7f, dt)
+        val kartPos = smp.pos + smp.right * k.d
+        val fwd = Vec3(-sin(yaw), 0f, -cos(yaw))
+        val back = if (cockpit) 0.13f else distance
+        val height = if (cockpit) 1.17f else 0.98f + distance * 0.076f
+        val desired = kartPos - fwd * back + Vec3.UP * height
+        position = if (!initialized) desired else desired.copy(y = position.y +
+            (desired.y - position.y) * damp(if (cockpit) 26f else 12f, dt))
         initialized = true
     }
 
-    /**
-     * Root pose in stage space. [anchor] is the user's head position at recenter, [anchorYaw] its yaw.
-     */
+    /** Anchor is fixed at recenter. The headset's own tracking remains relative to it. */
     fun rootPose(race: Race, anchor: Vec3, anchorYaw: Float): RootPose = when (mode) {
-        ViewMode.CHASE -> {
-            val s = chaseScale
+        ViewMode.CHASE, ViewMode.COCKPIT -> {
+            val s = 1f
             // rotate world so the camera's yaw maps to the anchor's yaw
-            val r = Quat.axisAngle(Vec3.UP, anchorYaw - camYaw)
-            val pos = anchor - r.rotate(camPos * s)
+            val r = Quat.axisAngle(Vec3.UP, anchorYaw - yaw)
+            val pos = anchor - r.rotate(position)
             RootPose(pos, r, s)
         }
         ViewMode.OVERVIEW -> {

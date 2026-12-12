@@ -27,16 +27,19 @@ class InteractiveFxHost private constructor(
     private val leavesEntity: Entity,
     private val leavesMesh: MeshResource,
     private val leavesBuilder: StrokeMeshBuilder,
+    private val lampEntity: Entity,
+    private val lampMesh: MeshResource,
+    private val lampBuilder: StrokeMeshBuilder,
     private val glowEntity: Entity,
     private val glowMesh: MeshResource,
     private val glowBuilder: StrokeMeshBuilder,
 ) {
     private var brushShown = false
     private var leavesShown = false
+    private var lampShown = false
     private var glowShown = false
 
     fun syncWorldTransform(worldPos: Vec3, worldRot: Quat) {
-        if (!brushShown && !leavesShown && !glowShown) return
         root.transform().apply {
             setPosition(worldPos.sdk())
             setQuaternion(worldRot.sdk())
@@ -44,6 +47,7 @@ class InteractiveFxHost private constructor(
     }
 
     fun hideAll() {
+        setShown(lampEntity, false) { lampShown = it }
         setShown(brushEntity, false) { brushShown = it }
         setShown(leavesEntity, false) { leavesShown = it }
         setShown(glowEntity, false) { glowShown = it }
@@ -80,6 +84,11 @@ class InteractiveFxHost private constructor(
         } else {
             setShown(leavesEntity, false) { leavesShown = it }
         }
+
+        if (magic.showHandLanternBead) {
+            magic.writeLantern(lampBuilder, eyePos)
+            setShown(lampEntity, RawMeshFactory.updateDynamicVertices(lampMesh, lampBuilder)) { lampShown = it }
+        } else if (lampShown) setShown(lampEntity, false) { lampShown = it }
 
         val wantGlow = magic.hasVisibleGlowFx
         if (wantGlow) {
@@ -128,6 +137,12 @@ class InteractiveFxHost private constructor(
             root.addChild(leavesEnt)
             yield()
 
+            val lampBuilder = StrokeMeshBuilder(2)
+            magic.writeLantern(lampBuilder, Vec3.ZERO, initial = true)
+            val lampMesh = RawMeshFactory.create(lampBuilder, "hand_lantern", dynamic = true)
+            val lamp = ModelEntity(lampMesh, shared.glowAdditive).apply { enabled = false }
+            root.addChild(lamp)
+
             val glowBuilder = StrokeMeshBuilder(magic.glowPoolCapacity)
             magic.writeGlowToMesh(glowBuilder, Vec3.ZERO, initial = true)
             val glowMesh = RawMeshFactory.create(glowBuilder, "interactive_glow_fx", dynamic = true)
@@ -146,6 +161,9 @@ class InteractiveFxHost private constructor(
                 leavesEntity = leavesEnt,
                 leavesMesh = leavesMesh,
                 leavesBuilder = leavesBuilder,
+                lampEntity = lamp,
+                lampBuilder = lampBuilder,
+                lampMesh = lampMesh,
                 glowEntity = glowEnt,
                 glowMesh = glowMesh,
                 glowBuilder = glowBuilder,

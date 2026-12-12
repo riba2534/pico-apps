@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -60,16 +61,18 @@ void jellyVert(
 
     vec3 dG = vec3(0.0, bobY, 0.0);
     if (partType < 0.45) {
-        float bellExpand = pulse * 0.14 * sin(v * 3.14159);
+        float bellV = (partType > 0.12 && partType < 0.25) ? 1.0 : v;
+        float bellExpand = pulse * 0.14 * sin(bellV * 3.14159);
         dG.x += uv1.x * bellExpand;
         dG.z += uv1.y * bellExpand;
-        dG.y += -pulse * 0.07 * v;
+        dG.y -= pulse * 0.07 * bellV;
     } else {
         float wave = sin(cycle - v * 4.5) + excite * 0.55 * sin(uTime * 5.2 - v * 7.0 + phase);
         float wave2 = cos(cycle * 0.85 - v * 3.2 + phase);
         float amp = (partType > 0.75) ? 0.24 : 0.14;
-        dG.x += (uv1.x * 0.08 * pulse) + wave * amp * v;
-        dG.z += (uv1.y * 0.08 * pulse) + wave2 * amp * v;
+        dG.y -= pulse * 0.07 * (partType > 0.75 ? 1.0 : v);
+        dG.x += (uv1.x * 0.08 * pulse + wave * amp) * v * v;
+        dG.z += (uv1.y * 0.08 * pulse + wave2 * amp) * v * v;
     }
     outOffset = gardenToStageDir(dG, rootRot);
 }

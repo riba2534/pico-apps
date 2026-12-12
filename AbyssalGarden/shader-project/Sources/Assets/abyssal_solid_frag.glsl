@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -103,7 +104,20 @@ float sampleCausScalar(sampler2D tW, vec2 uv, float t) {
 
 vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
-    vec2 o = vec2(0.0045, 0.0028);
+    if (d >= 100.0) return vec3(0.33);
+    if (d > 24.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        return vec3(mix(min(lum * lum * 2.1, 3.8), 0.33, ss(35.0, 100.0, d)));
+    }
+    // Chromatic separation is below a texel at mid distance. Preserve
+    // both moving caustic layers with four taps instead of eight.
+    if (d > 17.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        float low = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
+        float broad = pow(max(lum,0.0),1.85)*2.2*(.45+.75*low);
+        return vec3(min(mix(broad,lum*lum*2.1,ss(19.0,24.0,d)),3.8));
+    }
+    vec2 o = vec2(0.0045, 0.0028) * ss(17.0, 12.0, d);
     vec3 a = vec3(
         sampleCausScalar(tW, q / 3.3 + o, t),
         sampleCausScalar(tW, q / 3.3, t),
@@ -116,6 +130,7 @@ vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
 
 float sampleCausSimple(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
+    if (d >= 100.0) return 0.33;
     float a = sampleCausScalar(tW, q / 4.1, t);
     float b = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
     float c = min(pow(max(a, 0.0), 1.35) * 1.45 * (0.45 + b * 0.70), 2.5);
@@ -154,6 +169,7 @@ vec3 evalHandAndTorch(
     vec3 wp, vec3 N, vec3 V, vec3 alb, float gloss, float flu, float z,
     vec4 handL, vec4 handR, vec4 torchDir, float causMod
 ) {
+    if (handL.w + handR.w + abs(torchDir.w) < 0.001) return vec3(0.0);
     vec3 acc = vec3(0.0);
     vec3 sg = sgCol(z);
     if (handL.w > 0.001) {
@@ -184,8 +200,8 @@ vec3 evalHandAndTorch(
             acc += colR * att * (alb * ndl * (0.75 + flu * 0.95) + vec3(spec) * 0.55);
         }
     }
-    if (torchDir.w > 0.001) {
-        vec3 origin = (handR.w > 0.01) ? handR.xyz : handL.xyz;
+    if (abs(torchDir.w) > 0.001) {
+        vec3 origin = (torchDir.w > 0.0) ? handR.xyz : handL.xyz;
         vec3 fromOrg = wp - origin;
         float d2 = dot(fromOrg, fromOrg);
         if (d2 < 625.0 && d2 > 0.02) {
@@ -195,7 +211,7 @@ vec3 evalHandAndTorch(
             if (cone > 0.001) {
                 vec3 Lt = -dirToFrag;
                 float ndl = 0.18 + 0.82 * sat(dot(N, Lt));
-                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * torchDir.w;
+                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * abs(torchDir.w);
                 vec3 tCol = mix(vec3(0.42, 0.95, 1.00), vec3(0.78, 0.64, 1.00), z * 0.35);
                 vec3 Ht = normalize(V + Lt);
                 float spec = pow(sat(dot(N, Ht)), mix(14.0, 64.0, gloss)) * (0.25 + gloss * 0.95);
@@ -248,11 +264,24 @@ float evalSonarExcite(vec3 wp, vec4 s0Pos, vec4 s0Meta, vec4 s1Pos, vec4 s1Meta)
 struct TriSample { float h; float c; vec3 n; };
 
 TriSample triDetail(sampler2D tD, vec3 p, vec3 n, float s) {
-    vec3 w = pow(abs(n), vec3(4.0));
+    vec3 w = n * n;
+    w *= w;
     w /= max(w.x + w.y + w.z, 1e-4);
-    vec4 x = texture(tD, p.zy * s);
-    vec4 y = texture(tD, p.xz * s);
-    vec4 z = texture(tD, p.xy * s);
+    if (w.y > 0.965) {
+        vec4 bed = texture(tD, p.xz * s);
+        TriSample flatBed;
+        flatBed.h = bed.b;
+        flatBed.c = bed.a;
+        flatBed.n = vec3(bed.r * 2.0 - 1.0, 0.0, bed.g * 2.0 - 1.0);
+        return flatBed;
+    }
+    // Steep cliffs and near-axis faces need just their dominant lobes.
+    // Renormalise before filtering so no projection changes brightness.
+    w = max(w-vec3(.012),vec3(0.0));
+    w /= w.x+w.y+w.z;
+    vec4 x = w.x>0.0 ? texture(tD,p.zy*s) : vec4(0.0);
+    vec4 y = w.y>0.0 ? texture(tD,p.xz*s) : vec4(0.0);
+    vec4 z = w.z>0.0 ? texture(tD,p.xy*s) : vec4(0.0);
     TriSample o;
     o.h = x.b * w.x + y.b * w.y + z.b * w.z;
     o.c = x.a * w.x + y.a * w.y + z.a * w.z;
@@ -286,10 +315,103 @@ void solidFrag(
     vec3 on = (mat == 2 || mat == 3 || mat == 7) ? (normalize(normO) * twoSide) : n0;
 
     float dist = length(wp - camG);
-    float ts = max(uv0.x, 0.5);
+    // The far seabed occupies a wide band at eye level. Once the detail
+    // grain is subpixel, keep the relief, sediment tint and dynamic caustic
+    // shadows using a single planar lobe. Within 24 m use the full stack.
+    if ((mat == 0 && dist > 24.0) || (mat == 1 && dist > 38.0)) {
+        vec2 plane = abs(n0.y) > 0.62 ? wp.xz : (abs(n0.x) > abs(n0.z) ? wp.zy : wp.xy);
+        vec4 detail = texture(detailTex, plane*0.1 + vec2(1.85));
+        vec4 species = texture(groundTex, wp.xz / 384.0 + vec2(0.5));
+        float z = violetZone(wp, rootPos.w);
+        vec3 alb = mix(vec3(0.095,0.128,0.115), vec3(0.245,0.235,0.201), detail.a);
+        alb = mix(alb,vec3(0.20,0.06,0.18),species.r * ss(0.62,0.93,n0.y));
+        alb *= 0.45 + detail.b;
+        float light = sampleCausRGB(causTex, wp, dist, uTime).g;
+        vec3 col = alb * (ambLight(wp, n0, skyOcc, z) * vao
+             + sunE(wp.y,z) * skyOcc * sat(dot(n0,SUN_DIR)) * (0.12 + light*2.45));
+        col += evalOneSonarSurface(wp,alb,detail.b,0.3,z,uSonar0Pos,uSonar0Meta);
+        col += evalOneSonarSurface(wp,alb,detail.b,0.3,z,uSonar1Pos,uSonar1Meta);
+        outColor = abyssalTonemap(applyUnderwaterFog(col, wp, camG, skyOcc, z), rootRot.z);
+        return;
+    }
+    // Local coordinates follow the wreck as a rigid body. The ship has its
+    // own two-tap longitudinal grain instead of the rock triplanar stack.
+    if (mat == 3 || mat == 7) {
+        vec3 view = normalize(camG - wp);
+        float zone = violetZone(wp, rootPos.w);
+        float inside = ss(5.5,4.3,abs(op.z)) * ss(0.05,-0.68,op.y);
+        float ndl = sat(dot(n0,SUN_DIR));
+        float gloss = sat(dot(n0,normalize(view+SUN_DIR)));
+        float front = sat(dot(n0,view));
+        float rim = (1.0-front)*(1.0-front);
+        float cabin = ss(6.3,1.4,length(op-vec3(0.0,-2.2,-0.6))) * inside;
+        vec3 sun = sunE(wp.y,zone) * ndl * (1.0-inside*0.94);
+        vec3 fill = ambLight(wp,n0,skyOcc,zone)*0.74 + vec3(0.42,0.32,0.23)*cabin;
+        vec3 albedo;
+        vec3 color;
+        if (mat == 3) {
+            bool sideBoard = sd > 0.52 && sd < 0.75;
+            float axial = sd > 0.8 ? op.y : (sideBoard ? op.z : op.x);
+            float lateral = sd > 0.8 ? op.x+op.z :
+                (sd > 0.28 && sd < 0.46 ? atan(op.z,2.0-op.y)*4.9 : (abs(on.y)>0.7 ? op.z : op.y));
+            vec4 knot = texture(detailTex,vec2(axial*.049,lateral*.33));
+            float bent = lateral + .084*(knot.a-.5) + .008*sin(axial*2.5+lateral*9.0);
+            vec4 fiber = texture(detailTex,vec2(axial*.085,bent*1.28));
+            float grain = sat(.67*fiber.b+.35*knot.a+.070*sin(bent*129.0+knot.r*6.0+fiber.r*3.0));
+            albedo = mix(vec3(.125,.051,.016),vec3(.61,.30,.095),grain);
+            float contact = 1.0;
+            if (skyOcc < 0.60) {
+                float pitch = (op.y+3.85)/.53;
+                contact = .53+.47*ss(.49,.408,abs(fract(pitch+.5)-.5));
+                contact *= .57+.43*ss(0.0,.19,sideBoard ? abs(op.z+1.8) : abs(abs(op.x)-1.65));
+                albedo *= .92+.17*hs(floor(pitch+.5));
+            }
+            float caus = dist<38.0 ? sampleCausScalar(causTex,causUV(wp)/3.3,uTime) : .58;
+            color = albedo * (fill + sun*(.31+1.24*caus)) * contact * vao;
+            color += vec3(.12,.20,.21)*rim*.29 + sun*pow(gloss,38.0)*.22;
+            color += vec3(.42,.22,.09)*ss(-8.5,-15.5,op.x)*ss(.5,4.8,op.y);
+        } else if (sd < .92) {
+            // G identifies the three notes independently of position.
+            // Negative signal = -(1-based note + half step for treble).
+            float note = max(-uSonar0Meta.w,0.0);
+            float key = sd*4.0;
+            float hit = (sd>.15 ? 1.0 : 0.0) * ss(.38,.1,abs(key-floor(note)));
+            float high = hit>.5 ? step(.25,fract(note)) : (abs(key-2.0)<.1 || sd<.15 ? 1.0 : 0.0);
+            vec3 tint = mix(vec3(.036,.59,.84),vec3(1.0,.49,.105),high);
+            if (vao < .60) {
+                // Tarnished copper with a polished lip and a cool edge.
+                albedo = vec3(.56,.233,.069);
+                color = albedo*(vec3(.27,.19,.14)+fill+sun*.46);
+                color += vec3(.86,.48,.22)*pow(gloss,42.0)*.78 + vec3(.12,.28,.27)*rim;
+                color += tint * (.042 + hit*.14);
+            } else if (vao < .73) {
+                albedo = vec3(.025,.085,.103);
+                color = albedo*fill + tint*(.102 + .108*rim + hit*.265)
+                      + vec3(.46,.68,.74)*pow(gloss,58.0)*.48;
+            } else {
+                float lit = 1.0 - abs(step(.90,vao)-high);
+                float breath = .94 + .06*sin(uTime*2.4+key);
+                albedo = tint;
+                color = tint * (.065 + lit*(.78*breath + hit*1.18 + .30*sat(uSonar0Meta.w)));
+            }
+        } else {
+            bool rope = vao < .70;
+            albedo = rope ? vec3(.14,.087,.042) : mix(vec3(.12,.64,.74),vec3(.91,.48,.13),ss(.88,.95,vao));
+            color = albedo * (rope ? fill+sun : vec3(.46+.15*rim));
+        }
+        color += evalHandAndTorch(wp,n0,view,albedo,.42,.28,zone,uHandPosL,uHandPosR,uTorchDir,.55);
+        color += evalOneSonarSurface(wp,albedo,.5,.28,zone,uSonar0Pos,uSonar0Meta);
+        color += evalOneSonarSurface(wp,albedo,.5,.28,zone,uSonar1Pos,uSonar1Meta);
+        outColor = abyssalTonemap(applyUnderwaterFog(color,wp,camG,skyOcc,zone),rootRot.z);
+        return;
+    }
+    float ts = mat == 1 ? 1.0 : max(uv0.x, 0.5);
     TriSample A = triDetail(detailTex, op, on, 0.10 * ts);
-    TriSample B = triDetail(detailTex, op, on, 0.43 * ts);
-    TriSample C = triDetail(detailTex, op, on, 1.90 * ts);
+    TriSample B = A;
+    TriSample C = A;
+    // The sanctuary sculpture uses two specific skin samples below.
+    if (dist < 68.0) B = triDetail(detailTex, op, on, 0.43 * ts);
+    if (dist < 26.0 && (mat != 2 || dist < 10.0)) C = triDetail(detailTex, op, on, 1.90 * ts);
     float nearRange = (tier > 1.5) ? 10.0 : 5.5;
     float fk = (tier > 0.5) ? (ss(nearRange, 1.4, dist) * float(mat <= 1)) : 0.0;
     TriSample F;
@@ -356,19 +478,6 @@ void solidFrag(
         alb = mix(vec3(0.44, 0.50, 0.52), vec3(0.10, 0.14, 0.17), ss(0.40, 0.62, sk.a * 0.6 + sk2.b * 0.5)) * (0.76 + 0.30 * B.h);
         alb = mix(alb, vec3(0.64, 0.68, 0.66), ss(0.62, 0.75, sk2.a) * 0.52);
         gloss = 0.90; bump = 0.32;
-    } else if (mat == 3) {
-        vec4 Wd = texture(detailTex, vec2(op.x * 0.06, (op.y + op.z) * 0.70));
-        alb = mix(vec3(0.13, 0.085, 0.05), vec3(0.36, 0.25, 0.14), Wd.b) * (0.6 + 0.5 * B.h);
-        float pk = fract(atan(op.z, 2.0 - op.y) * 7.0);
-        float seam = 1.0 - ss(0.0, 0.12, min(pk, 1.0 - pk));
-        alb *= 0.38 + 0.62 * (1.0 - seam);
-        alb = mix(alb, vec3(0.08, 0.24, 0.18), ss(0.48, 0.70, A.c) * 0.62);
-        // Mysterious amber-aqua light spill from stern captain's cabin & hull breaches + glowing seam moss
-        float cabinSpill = ss(-8.5, -15.5, op.x) * ss(0.5, 4.8, op.y) * (0.78 + 0.22 * sin(uTime * 2.1 + op.z));
-        float holdSpill = ss(8.5, 1.0, length(op - vec3(1.0, -2.0, 0.0))) * ss(0.55, 0.85, A.c);
-        emi = vec3(1.00, 0.62, 0.22) * cabinSpill * 0.34
-            + vec3(0.14, 0.86, 0.96) * (holdSpill * 0.28 + seam * ss(0.55, 0.82, C.h) * 0.24);
-        gloss = 0.24; bump = 0.75; flu = 0.25;
     } else if (mat == 4) {
         float hue = fract(sd * 7.31);
         alb = mix(vec3(0.62, 0.18, 0.09), vec3(0.68, 0.38, 0.11), fract(hue * 3.0));
@@ -392,7 +501,12 @@ void solidFrag(
         float ciliaRim = ss(0.92, 1.0, vao) * (0.65 + 0.35 * sin(uTime * 2.4 + wp.x * 9.0 + wp.z * 9.0));
         float pulse = 0.76 + 0.24 * sin(uTime * 1.4 + sd * 30.0);
         emi = alb * (0.06 + vein * 0.68 * pulse) + mix(alb, vec3(0.45, 0.98, 1.0), 0.55) * ciliaRim * 0.65;
-        gloss = 0.30; bump = 1.45; flu = 0.88;
+        float pores = ss(0.63, 0.81, C.c) * ss(9.0, 1.2, dist);
+        alb *= 1.0 - 0.43 * pores;
+        // Sonar metadata W is independent of wave activity. Positive = bloom,
+        // negative = index of the sounding chamber from port to starboard.
+        emi += max(uSonar0Meta.w, 0.0) * (alb + vec3(0.05,0.32,0.24)) * (0.5 + pulse + pores);
+        gloss = 0.24 + 0.18 * C.c; bump = 1.45; flu = 0.88;
     } else if (mat == 6) {
         // Hydrothermal Volcanic Black-Smoker Chimneys: basalt crust + pulsing molten-gold & cyan mineral fissures!
         alb = mix(vec3(0.045, 0.055, 0.068), vec3(0.16, 0.13, 0.10), B.h * 0.8);
@@ -403,19 +517,6 @@ void solidFrag(
         vec3 magmaCol = mix(vec3(1.00, 0.54, 0.10), vec3(0.20, 0.96, 0.92), z * 0.45 + 0.25 * (1.0 - craterHeat));
         emi = magmaCol * (fissure * 1.25 + craterHeat * 1.85) * throb;
         gloss = 0.35; bump = 1.85; flu = 0.70;
-    } else if (mat == 7) {
-        // Shipwreck Mysterious Cabin Lantern Portals (vao > 0.70) & Draped Wet Rigging Cables (vao <= 0.70)
-        if (vao > 0.70) {
-            float isAmber = ss(0.88, 0.95, vao);
-            float flicker = 0.82 + 0.18 * sin(uTime * 3.1 + posO.z * 2.5) * cos(uTime * 1.9 + posO.x);
-            vec3 lCol = mix(vec3(0.16, 0.94, 1.00), vec3(1.00, 0.68, 0.24), isAmber);
-            alb = lCol * 0.45;
-            emi = lCol * (1.75 + 0.55 * B.h) * flicker;
-            gloss = 0.65; bump = 0.25; flu = 0.50;
-        } else {
-            alb = mix(vec3(0.10, 0.08, 0.055), vec3(0.18, 0.22, 0.14), B.c) * (0.65 + 0.5 * C.h);
-            gloss = 0.18; bump = 1.25; flu = 0.12;
-        }
     } else if (mat == 8) {
         // Pandora Bioluminescent Reef Mushrooms: earthy-teal curved stems + glowing spotted umbrella caps & gills!
         float hue = fract(sd * 9.17);
@@ -471,6 +572,9 @@ void solidFrag(
     float ao = vao * ss(0.10, 0.58, hgt);
     float sunVis = mix(0.28, 1.0, ss(0.15, 0.85, skyOcc));
     vec3 E = sunE(wp.y, z) * sunVis;
+    // Project the tilted hull shadow down-sun onto reef and canyon.
+    vec2 hull = wp.xz + SUN_DIR.xz * ((-23.0 - wp.y) / SUN_DIR.y) - vec2(59.5, 6.0);
+    E *= 1.0 - ss(-24.0, -29.0, wp.y) * ss(1.16, 0.65, length(hull / vec2(5.8, 17.0))) * 0.84;
     float ndl = sat(dot(N, L));
     vec3 am = (ambLight(wp, N, skyOcc, z) + sideLight(wp, N, skyOcc, z)) * ao;
     vec3 dl = E * ndl * (0.12 + mix(vec3(0.33), ca, ss(0.08, 0.45, dot(n0, L))) * 2.45);

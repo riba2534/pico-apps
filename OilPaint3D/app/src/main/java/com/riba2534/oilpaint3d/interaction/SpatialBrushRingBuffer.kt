@@ -16,12 +16,12 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Fixed-capacity (192-slot) zero-GC Structure-of-Arrays ring buffer for mid-air 3D impasto oil-paint
+ * Fixed-capacity (192-slot) structure-of-arrays ring buffer for mid-air 3D impasto oil-paint
  * ribbon strokes. Reuses OilPaint3D's 512px unpremultiplied `BrushAtlas` impasto cells via
  * `BlendingMode.FADE` and linear HDR pigment palettes tailored to Aurora & Autumn wood.
  *
  * Strokes bloom in softly (0..6%), shimmer & drift gently (6..58%), and dissolve cleanly with
- * a quadratic fade (58..100%) so the painting vista stays pure and frame rate stays locked.
+ * a quadratic fade (58..100%).
  */
 class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
     private val alive = BooleanArray(capacity)
@@ -54,7 +54,7 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
     private var lastEmitPos = Vec3.ZERO
     private var lastAlong = Vec3.FORWARD
     private var arcProgress = 0f
-    private var dissolveSpeed = 1f
+    private val dissolving = BooleanArray(capacity)
 
     var activeCount: Int = 0
         private set
@@ -69,16 +69,18 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
         activeCount = 0
         paintingActive = false
         hasLastEmit = false
-        dissolveSpeed = 1f
+        dissolving.fill(false)
         isDirty = true
     }
 
-    /** Softly dissolves all live strokes over ~0.45s (triggered by Left Trigger double-tap). */
+    /** Softly dissolves all live strokes over at most 0.23s (triggered by Left Trigger double-tap). */
     fun fastDissolve() {
         if (activeCount == 0) return
-        dissolveSpeed = FAST_DISSOLVE_RATE
+        // A held hand can lay down a fresh dab in this same frame. Only the
+        // slots alive now fade fast. Replacement dabs reset their own flags.
         for (i in 0 until capacity) {
             if (alive[i]) {
+                dissolving[i] = true
                 val minFadeAge = lifetime[i] * 0.62f
                 if (age[i] < minFadeAge) age[i] = minFadeAge
             }
@@ -92,7 +94,7 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
     }
 
     /**
-     * Attempts to emit one impasto dab along the moving controller brush tip when trigger pressure &
+     * Emits overlapping impasto dabs along the moving controller brush tip when trigger pressure &
      * spatial spacing thresholds are satisfied. Returns true if a new stroke was emitted.
      */
     fun tryEmit(
@@ -130,6 +132,20 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
             return false
         }
 
+        // A fast sample may span several bristle footprints. The gap guard above
+        // still breaks the ribbon on teleports. Bound both work and spacing.
+        val steps = kotlin.math.ceil(dist / minSpacing).toInt().coerceIn(1, 16)
+        val from = lastEmitPos
+        for (step in 1..steps) {
+            val to = from.lerpTo(tipPos, step.toFloat() / steps)
+            emit(scene, to, handRotWorld, eyePos, speed, trig)
+        }
+        return true
+    }
+
+    private fun emit(scene: SceneId, tipPos: Vec3, handRotWorld: Quat, eyePos: Vec3, speed: Float, trig: Float) {
+        val delta = tipPos - lastEmitPos
+        val dist = delta.length()
         val rawDir = delta / dist
         val along = (lastAlong * 0.35f + rawDir * 0.65f).normalized()
         val toEye = (eyePos - tipPos).normalized()
@@ -169,11 +185,10 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
 
         if (!wasAlive) activeCount++
         totalEmitted++
-        dissolveSpeed = 1f
+        dissolving[slot] = false
         lastEmitPos = tipPos
         lastAlong = along
         isDirty = true
-        return true
     }
 
     /** Advances stroke ages, subtle painterly atmospheric drift, and automatic clean expiration. */
@@ -182,13 +197,12 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
         if (dt <= 0f || activeCount == 0) return
 
         var live = 0
-        val effDt = dt * dissolveSpeed
         val autWindX = Atmosphere.AUTUMN.wind.x * 0.055f
         val autWindZ = Atmosphere.AUTUMN.wind.y * 0.055f
 
         for (i in 0 until capacity) {
             if (!alive[i]) continue
-            val nextAge = age[i] + effDt
+            val nextAge = age[i] + dt * (if (dissolving[i]) FAST_DISSOLVE_RATE else 1f)
             if (nextAge >= lifetime[i]) {
                 alive[i] = false
                 continue
@@ -207,7 +221,6 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
             live++
         }
         activeCount = live
-        if (live == 0) dissolveSpeed = 1f
         isDirty = true
     }
 
@@ -240,7 +253,7 @@ class SpatialBrushRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
                 continue
             }
             val u = clamp01(age[i] / lifetime[i])
-            val alpha = evalFadeAlpha(u)
+            val alpha = if (u < .06f) .80f + .20f * evalFadeAlpha(u) else evalFadeAlpha(u)
             val scaleMul = if (u > 0.58f) lerp(1.0f, 0.72f, smoothstep(0.58f, 1.0f, u)) else 1f
             val shimmer = 1f + 0.06f * sin(age[i] * 3.2f + i * 0.85f)
 

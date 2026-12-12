@@ -19,6 +19,7 @@ data class RawCMeshData(
     val halfExtent: Vec3,
     val vertexBytes: ByteArray,
     val indexBytes: ByteArray,
+    val colors: ByteArray? = null,
 )
 
 /** Result of sealing missing-triangle holes and repairing flipped windings on cliff rock meshes. */
@@ -30,7 +31,7 @@ data class RockPatchReport(
     val remainingSmallTrueHoles: Int,
 )
 
-/** Precomputed per-vertex wind-flutter anchor weights for `arch_cloth.cmesh` (154 banners & curtains). */
+/** Precomputed per-vertex wind-flutter anchor weights for `arch_cloth.cmesh` (108 banners & curtains). */
 class ClothFlutterData(
     val vertexCount: Int,
     val indexCount: Int,
@@ -57,7 +58,7 @@ data class RawCInstRecord(
  * Pure-Kotlin terrain, foliage-instance & cloth geometry refiner:
  * - Parses `.cmesh` & `.cinst` cleanly for both runtime and JVM unit tests
  * - Detects and seals true missing-triangle holes across combined `rock_cliff` + `rock_moss` topology
- *   (specifically repairing the 7 left-cliff valley holes & spire pinholes without overlapping moss patches)
+ *   without overlapping moss patches
  * - Repairs inverted triangle winding where geometric normal opposes vertex normal
  * - Strips hidden dummy sentinel instances (`y < -100` or `scale < 0.01`) from `flora_pine.cinst`
  * - Computes per-component top-anchored wind flutter weights for `arch_cloth.cmesh`
@@ -88,8 +89,10 @@ object TerrainMeshRefiner {
         val vStride = if (hasTan) 48 else 32
         val vBytesLen = nv * vStride
         val iBytesLen = ni * if (useU32) 4 else 2
-        require(raw.size >= CMSH_HEADER_BYTES + vBytesLen + iBytesLen) {
-            "Truncated CMSH: expected ${CMSH_HEADER_BYTES + vBytesLen + iBytesLen}, got ${raw.size}"
+        val colorOffset = CMSH_HEADER_BYTES + vBytesLen + iBytesLen
+        val colorBytes = if ((flags and 2) != 0) nv * 4 else 0
+        require(raw.size >= colorOffset + colorBytes) {
+            "Truncated CMSH: expected ${colorOffset + colorBytes}, got ${raw.size}"
         }
         return RawCMeshData(
             vertexCount = nv,
@@ -99,7 +102,8 @@ object TerrainMeshRefiner {
             center = Vec3(cx, cy, cz),
             halfExtent = Vec3(hx, hy, hz),
             vertexBytes = raw.copyOfRange(CMSH_HEADER_BYTES, CMSH_HEADER_BYTES + vBytesLen),
-            indexBytes = raw.copyOfRange(CMSH_HEADER_BYTES + vBytesLen, CMSH_HEADER_BYTES + vBytesLen + iBytesLen),
+            indexBytes = raw.copyOfRange(CMSH_HEADER_BYTES + vBytesLen, colorOffset),
+            colors = if (colorBytes > 0) raw.copyOfRange(colorOffset, colorOffset + colorBytes) else null,
         )
     }
 
@@ -381,7 +385,7 @@ object TerrainMeshRefiner {
     }
 
     /**
-     * Analyzes connected cloth panels in `arch_cloth.cmesh` (154 banners, gate streamers, curtains,
+     * Analyzes connected cloth panels in `arch_cloth.cmesh` (108 banners, gate streamers, curtains,
      * bunting flags) so each piece stays pinned to its top rod while its hanging body flutters in the wind!
      */
     fun analyzeClothFlutterWeights(cloth: RawCMeshData): ClothFlutterData {

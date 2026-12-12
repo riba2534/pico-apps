@@ -32,6 +32,7 @@ class AbymPayload(
     val vertexByteLength: Int,
     val indexByteOffset: Int,
     val indexByteLength: Int,
+    val distant: Boolean = false,
 )
 
 data class MeshUploadResult(
@@ -41,28 +42,50 @@ data class MeshUploadResult(
 )
 
 /**
- * Loads `ABYM` v1 binary meshes produced by `tools/gen_abyssal.cpp`.
+ * Loads `ABYM` v1/v2 binary meshes produced by `tools/gen_abyssal.cpp`.
  * Decode runs on a background thread; [uploadToGpu] runs on the Main thread.
  */
 object BinaryMeshLoader {
     private const val HEADER_BYTES = 44
 
     fun readAssetBytes(context: Context, assetPath: String): ByteArray =
-        context.assets.open(assetPath).use { it.readBytes() }
+        context.assets.open(assetPath).use { stream ->
+            val bytes = ByteArray(stream.available())
+            java.io.DataInputStream(stream).readFully(bytes)
+            bytes
+        }
 
-    fun decode(name: String, bytes: ByteArray): AbymPayload {
-        require(bytes.size >= HEADER_BYTES) { "ABYM asset $name too short (${bytes.size}B)" }
+    fun records(name: String, bytes: ByteArray): List<AbymPayload> = buildList {
+        var offset = 0
+        while (offset < bytes.size) {
+            val part = decode("${name}_$size", bytes, offset)
+            add(part)
+            offset = part.indexByteOffset + part.indexByteLength
+        }
+        require(isNotEmpty())
+    }
+
+    /** Detach a pending alternate from a shared multi-cell file. */
+    fun compact(payload: AbymPayload): AbymPayload {
+        val start = payload.vertexByteOffset - HEADER_BYTES
+        val end = payload.indexByteOffset + payload.indexByteLength
+        return decode(payload.name, payload.rawBytes.copyOfRange(start,end))
+    }
+
+    fun decode(name: String, bytes: ByteArray, offset: Int = 0): AbymPayload {
+        require(bytes.size - offset >= HEADER_BYTES) { "ABYM asset $name too short (${bytes.size}B)" }
         require(
-            bytes[0] == 'A'.code.toByte() &&
-                bytes[1] == 'B'.code.toByte() &&
-                bytes[2] == 'Y'.code.toByte() &&
-                bytes[3] == 'M'.code.toByte(),
+            bytes[offset + 0] == 'A'.code.toByte() &&
+                bytes[offset + 1] == 'B'.code.toByte() &&
+                bytes[offset + 2] == 'Y'.code.toByte() &&
+                bytes[offset + 3] == 'M'.code.toByte(),
         ) { "Invalid ABYM magic in $name" }
 
-        val hdr = ByteBuffer.wrap(bytes, 4, HEADER_BYTES - 4).order(ByteOrder.LITTLE_ENDIAN)
+        val hdr = ByteBuffer.wrap(bytes, offset + 4, HEADER_BYTES - 4).order(ByteOrder.LITTLE_ENDIAN)
         val version = hdr.int
-        require(version == 1) { "Unsupported ABYM version $version in $name" }
-        val flags = hdr.int
+        require(version == 1 || version == 2) { "Unsupported ABYM version $version in $name" }
+        val layout = hdr.int
+        val flags = layout and 4.inv()
         val vc = hdr.int
         val ic = hdr.int
         val cx = hdr.float
@@ -78,10 +101,12 @@ object BinaryMeshLoader {
             3 -> 72 // + UV1(8) + UV2(16)
             else -> error("Unsupported ABYM vertex flags $flags in $name")
         }
+        require(vc in 1..1_000_000 && ic in 3..6_000_000 && ic % 3 == 0)
+        require(version != 2 || vc <= 65535)
         val vbLen = vc * strideBytes
-        val ibLen = ic * 4
-        require(HEADER_BYTES + vbLen + ibLen <= bytes.size) {
-            "Truncated ABYM $name: need ${HEADER_BYTES + vbLen + ibLen}, got ${bytes.size}"
+        val ibLen = ic * if (version == 2) 2 else 4
+        require(offset + HEADER_BYTES + vbLen + ibLen <= bytes.size) {
+            "Truncated ABYM $name: need ${offset + HEADER_BYTES + vbLen + ibLen}, got ${bytes.size}"
         }
         return AbymPayload(
             name = name,
@@ -96,10 +121,11 @@ object BinaryMeshLoader {
             halfY = hy,
             halfZ = hz,
             rawBytes = bytes,
-            vertexByteOffset = HEADER_BYTES,
+            vertexByteOffset = offset + HEADER_BYTES,
             vertexByteLength = vbLen,
-            indexByteOffset = HEADER_BYTES + vbLen,
+            indexByteOffset = offset + HEADER_BYTES + vbLen,
             indexByteLength = ibLen,
+            distant = layout and 4 != 0,
         )
     }
 
@@ -171,7 +197,10 @@ object BinaryMeshLoader {
             builder
                 .vertexCount(payload.vertexCount)
                 .indexCount(payload.indexCount)
-                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .indexType(
+                    if (payload.indexByteLength == payload.indexCount * 2) MeshIndexSizeType.UNSIGNED_SHORT
+                    else MeshIndexSizeType.UNSIGNED_INT,
+                )
                 .boundingBox(
                     BoundingBox(
                         Vector3(payload.centerX, payload.centerY, payload.centerZ),

@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -103,7 +104,20 @@ float sampleCausScalar(sampler2D tW, vec2 uv, float t) {
 
 vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
-    vec2 o = vec2(0.0045, 0.0028);
+    if (d >= 100.0) return vec3(0.33);
+    if (d > 24.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        return vec3(mix(min(lum * lum * 2.1, 3.8), 0.33, ss(35.0, 100.0, d)));
+    }
+    // Chromatic separation is below a texel at mid distance. Preserve
+    // both moving caustic layers with four taps instead of eight.
+    if (d > 17.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        float low = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
+        float broad = pow(max(lum,0.0),1.85)*2.2*(.45+.75*low);
+        return vec3(min(mix(broad,lum*lum*2.1,ss(19.0,24.0,d)),3.8));
+    }
+    vec2 o = vec2(0.0045, 0.0028) * ss(17.0, 12.0, d);
     vec3 a = vec3(
         sampleCausScalar(tW, q / 3.3 + o, t),
         sampleCausScalar(tW, q / 3.3, t),
@@ -116,6 +130,7 @@ vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
 
 float sampleCausSimple(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
+    if (d >= 100.0) return 0.33;
     float a = sampleCausScalar(tW, q / 4.1, t);
     float b = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
     float c = min(pow(max(a, 0.0), 1.35) * 1.45 * (0.45 + b * 0.70), 2.5);
@@ -154,6 +169,7 @@ vec3 evalHandAndTorch(
     vec3 wp, vec3 N, vec3 V, vec3 alb, float gloss, float flu, float z,
     vec4 handL, vec4 handR, vec4 torchDir, float causMod
 ) {
+    if (handL.w + handR.w + abs(torchDir.w) < 0.001) return vec3(0.0);
     vec3 acc = vec3(0.0);
     vec3 sg = sgCol(z);
     if (handL.w > 0.001) {
@@ -184,8 +200,8 @@ vec3 evalHandAndTorch(
             acc += colR * att * (alb * ndl * (0.75 + flu * 0.95) + vec3(spec) * 0.55);
         }
     }
-    if (torchDir.w > 0.001) {
-        vec3 origin = (handR.w > 0.01) ? handR.xyz : handL.xyz;
+    if (abs(torchDir.w) > 0.001) {
+        vec3 origin = (torchDir.w > 0.0) ? handR.xyz : handL.xyz;
         vec3 fromOrg = wp - origin;
         float d2 = dot(fromOrg, fromOrg);
         if (d2 < 625.0 && d2 > 0.02) {
@@ -195,7 +211,7 @@ vec3 evalHandAndTorch(
             if (cone > 0.001) {
                 vec3 Lt = -dirToFrag;
                 float ndl = 0.18 + 0.82 * sat(dot(N, Lt));
-                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * torchDir.w;
+                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * abs(torchDir.w);
                 vec3 tCol = mix(vec3(0.42, 0.95, 1.00), vec3(0.78, 0.64, 1.00), z * 0.35);
                 vec3 Ht = normalize(V + Lt);
                 float spec = pow(sat(dot(N, Ht)), mix(14.0, 64.0, gloss)) * (0.25 + gloss * 0.95);
@@ -324,25 +340,43 @@ void floraFrag(
         spc = vec3(0.22, 0.95, 1.0);
     }
 
-    float ca = sampleCausSimple(causTex, wp, dist, uTime);
+    // Keep near relief, pigments and dew beads. Across the 12–16 m
+    // band the two moving caustic octaves converge to their broader lobe.
+    // Both paths share the light, transmission, hand, sonar and fog terms.
+    float canopy = (ty <= 4 && ty != 2) ? ss(12.0,16.0,dist) : 0.0;
     vec3 V = normalize(camG - wp);
     vec3 L = SUN_DIR;
     float z = violetZone(wp, rootPos.w);
-    vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
-
-    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float ndl = dot(n, L);
-    vec3 alb = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
-             * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
-             * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
-    float ndv = sat(dot(n, V));
-    vec3 ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
-    alb = mix(alb, alb * 0.5 + ir * vec3(0.18, 0.15, 0.34), pr.z * (1.0 - ndv) * 0.85);
-
+    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float tr = (max(-ndl, 0.0) * 0.85 + 0.15) * pr.y;
-    vec3 trc = alb * mix(vec3(1.0), vec3(1.5, 1.4, 0.75), sat(pr.y) * (1.0 - pr.z));
-    vec3 am = (ambLight(wp, n, skyOcc, z) + ambLight(wp, -n, skyOcc, z) * pr.y * 0.55 * vec3(1.1, 1.15, 0.7)
-             + sideLight(wp, n, skyOcc, z) * 0.6) * mix(0.45, 1.0, uv0.y);
+    vec3 scatter = mix(vec3(1.0), vec3(1.5, 1.4, 0.75), pr.y * (1.0 - pr.z));
+    vec3 am = ambLight(wp,n,skyOcc,z);
+    float ca = 0.0;
+    vec3 alb = col * mix(.42,1.0,ss(.0,.22,abs(uv0.x))) * mix(.52,1.14,uv0.y);
+    vec3 ir = vec3(0.0);
+    float ndv = sat(dot(n, V));
+    vec3 broad = am*(1.0+.58*pr.y);
+    if (canopy > 0.0) {
+        float surface = texture(causTex,causUV(wp)/4.1 + uTime*vec2(.032,.021)).r;
+        ca = mix(min(surface*4.0,2.5),.33,ss(35.0,100.0,dist));
+    }
+    if (canopy < 1.0) {
+        ca = mix(sampleCausSimple(causTex,wp,dist,uTime),ca,canopy);
+        vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
+        vec3 relief = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
+              * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
+              * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
+        if (pr.z > 0.0) {
+            ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
+            relief = mix(relief,relief*.5+ir*vec3(.18,.15,.34),pr.z*(1.0-ndv)*.85);
+            ir *= 1.0-canopy;
+        }
+        alb = mix(relief,alb,canopy);
+        am += ambLight(wp,-n,skyOcc,z)*pr.y*.55*vec3(1.1,1.15,.7)+sideLight(wp,n,skyOcc,z)*.6;
+    }
+    am = mix(am,broad,canopy)*mix(.45,1.0,uv0.y);
+    vec3 trc = alb*scatter;
     vec3 c = E * (0.07 + ca * 1.5) * (alb * max(ndl, 0.0) + trc * tr) + alb * am;
     vec3 H = normalize(V + L);
     c += E * (pow(sat(dot(n, H)), 40.0) * (0.45 + ir * pr.z * 2.0) + pow(sat(dot(n, H)), 9.0) * 0.07)
@@ -361,21 +395,21 @@ void floraFrag(
         float web = pow(0.5 + 0.5 * sin(uv0.y * 42.0 + abs(uv0.x) * 14.0), 4.0);
         float pulse = 0.76 + 0.24 * sin(uTime * 1.6 + s1 * 18.0);
         c += spc * (edgeLace * 0.65 + web * 0.38) * (pulse + sonarEx * 1.10) * 0.72;
-    } else {
+    } else if (canopy < 1.0) {
         float hasGlint = step(hs(s1 * 91.7 + s2 * 37.1), pr.x);
         float tw = pow(0.5 + 0.5 * sin(uTime * (0.5 + s2 * 1.4) + s1 * 90.0), 5.0);
         float m = ss(0.2, 0.0, abs(uv0.y - (0.35 + 0.45 * s2))) * (1.0 - uv0.x * uv0.x);
-        c += spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
+        c += (1.0-canopy) * spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
         // Sparkling bioluminescent dewdrop orbs clinging along sunlit kelp frond margins!
         if (ty == 0 || ty == 3 || ty == 4 || ty == 10) {
             float edgeBand = ss(0.66, 0.96, abs(uv0.x)) * ss(0.15, 0.45, uv0.y) * ss(0.98, 0.82, uv0.y);
             float dewBead = pow(0.5 + 0.5 * sin(uv0.y * 26.0 + s2 * 40.0), 10.0) * edgeBand;
             float dewTw = 0.55 + 0.45 * sin(uTime * 2.4 + s1 * 50.0 + uv0.y * 12.0);
-            c += mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
+            c += (1.0-canopy) * mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
         }
-        if (sonarEx > 0.001) {
-            c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
-        }
+    }
+    if (ty != 8 && ty != 9 && sonarEx > 0.001) {
+        c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
     }
 
     c += evalHandAndTorch(wp, n, V, alb, 0.25, pr.w, z, uHandPosL, uHandPosR, uTorchDir, ca);

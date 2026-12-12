@@ -1,9 +1,13 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run python3
 """Generate Spatial Editor ShaderGraph project with 8 custom GLSL underwater shaders
 (7 core Abyssal Garden shaders + AbyssalInteract dual-controller bioluminescent wisps/torch/sonar)
-and pack them into app/src/main/assets/abyssal.bundle via pico-cli editor pack."""
+and pack them into app/src/main/assets/abyssal.bundle using the local SDK or editor."""
 
+# Underwater optics adapted from Noniv/abyssal-garden (MIT).
+# Copyright (c) 2026 Maksymilian Dendura. See app/src/main/assets/THIRD_PARTY_NOTICES.txt.
 import os
+from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -62,7 +66,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 '''
@@ -135,7 +140,20 @@ float sampleCausScalar(sampler2D tW, vec2 uv, float t) {
 
 vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
-    vec2 o = vec2(0.0045, 0.0028);
+    if (d >= 100.0) return vec3(0.33);
+    if (d > 24.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        return vec3(mix(min(lum * lum * 2.1, 3.8), 0.33, ss(35.0, 100.0, d)));
+    }
+    // Chromatic separation is below a texel at mid distance. Preserve
+    // both moving caustic layers with four taps instead of eight.
+    if (d > 17.0) {
+        float lum = sampleCausScalar(tW, q / 3.3, t);
+        float low = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
+        float broad = pow(max(lum,0.0),1.85)*2.2*(.45+.75*low);
+        return vec3(min(mix(broad,lum*lum*2.1,ss(19.0,24.0,d)),3.8));
+    }
+    vec2 o = vec2(0.0045, 0.0028) * ss(17.0, 12.0, d);
     vec3 a = vec3(
         sampleCausScalar(tW, q / 3.3 + o, t),
         sampleCausScalar(tW, q / 3.3, t),
@@ -148,6 +166,7 @@ vec3 sampleCausRGB(sampler2D tW, vec3 p, float d, float t) {
 
 float sampleCausSimple(sampler2D tW, vec3 p, float d, float t) {
     vec2 q = causUV(p);
+    if (d >= 100.0) return 0.33;
     float a = sampleCausScalar(tW, q / 4.1, t);
     float b = sampleCausScalar(tW, q.yx / 6.9 + vec2(0.37), t * 0.85);
     float c = min(pow(max(a, 0.0), 1.35) * 1.45 * (0.45 + b * 0.70), 2.5);
@@ -186,6 +205,7 @@ vec3 evalHandAndTorch(
     vec3 wp, vec3 N, vec3 V, vec3 alb, float gloss, float flu, float z,
     vec4 handL, vec4 handR, vec4 torchDir, float causMod
 ) {
+    if (handL.w + handR.w + abs(torchDir.w) < 0.001) return vec3(0.0);
     vec3 acc = vec3(0.0);
     vec3 sg = sgCol(z);
     if (handL.w > 0.001) {
@@ -216,8 +236,8 @@ vec3 evalHandAndTorch(
             acc += colR * att * (alb * ndl * (0.75 + flu * 0.95) + vec3(spec) * 0.55);
         }
     }
-    if (torchDir.w > 0.001) {
-        vec3 origin = (handR.w > 0.01) ? handR.xyz : handL.xyz;
+    if (abs(torchDir.w) > 0.001) {
+        vec3 origin = (torchDir.w > 0.0) ? handR.xyz : handL.xyz;
         vec3 fromOrg = wp - origin;
         float d2 = dot(fromOrg, fromOrg);
         if (d2 < 625.0 && d2 > 0.02) {
@@ -227,7 +247,7 @@ vec3 evalHandAndTorch(
             if (cone > 0.001) {
                 vec3 Lt = -dirToFrag;
                 float ndl = 0.18 + 0.82 * sat(dot(N, Lt));
-                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * torchDir.w;
+                vec3 att = exp(-sg * d * 0.85) / (1.0 + 0.032 * d2) * cone * abs(torchDir.w);
                 vec3 tCol = mix(vec3(0.42, 0.95, 1.00), vec3(0.78, 0.64, 1.00), z * 0.35);
                 vec3 Ht = normalize(V + Lt);
                 float spec = pow(sat(dot(N, Ht)), mix(14.0, 64.0, gloss)) * (0.25 + gloss * 0.95);
@@ -284,7 +304,9 @@ float evalSonarExcite(vec3 wp, vec4 s0Pos, vec4 s0Meta, vec4 s1Pos, vec4 s1Meta)
 
 SOLID_VERT_GLSL = r'''
 void solidVert(vec4 vcol, vec2 uv0, float uTime, out vec3 outOffset) {
-    float bobAmp = uv0.y;
+    // Never use texture V as motion data. V can be flipped by a backend.
+    // Only suspended rocks (material 1) carry amplitude in the excess U.
+    float bobAmp = abs(vcol.r * 12.0 - 1.0) < 0.25 ? max(uv0.x-1.0,0.0) : 0.0;
     float seed = vcol.g;
     float dy = (bobAmp > 0.001) ? sin(uTime * 0.35 + seed * 40.0) * bobAmp : 0.0;
     outOffset = vec3(0.0, dy, 0.0);
@@ -295,11 +317,24 @@ SOLID_FRAG_GLSL = COMMON_GLSL + r'''
 struct TriSample { float h; float c; vec3 n; };
 
 TriSample triDetail(sampler2D tD, vec3 p, vec3 n, float s) {
-    vec3 w = pow(abs(n), vec3(4.0));
+    vec3 w = n * n;
+    w *= w;
     w /= max(w.x + w.y + w.z, 1e-4);
-    vec4 x = texture(tD, p.zy * s);
-    vec4 y = texture(tD, p.xz * s);
-    vec4 z = texture(tD, p.xy * s);
+    if (w.y > 0.965) {
+        vec4 bed = texture(tD, p.xz * s);
+        TriSample flatBed;
+        flatBed.h = bed.b;
+        flatBed.c = bed.a;
+        flatBed.n = vec3(bed.r * 2.0 - 1.0, 0.0, bed.g * 2.0 - 1.0);
+        return flatBed;
+    }
+    // Steep cliffs and near-axis faces need just their dominant lobes.
+    // Renormalise before filtering so no projection changes brightness.
+    w = max(w-vec3(.012),vec3(0.0));
+    w /= w.x+w.y+w.z;
+    vec4 x = w.x>0.0 ? texture(tD,p.zy*s) : vec4(0.0);
+    vec4 y = w.y>0.0 ? texture(tD,p.xz*s) : vec4(0.0);
+    vec4 z = w.z>0.0 ? texture(tD,p.xy*s) : vec4(0.0);
     TriSample o;
     o.h = x.b * w.x + y.b * w.y + z.b * w.z;
     o.c = x.a * w.x + y.a * w.y + z.a * w.z;
@@ -333,10 +368,103 @@ void solidFrag(
     vec3 on = (mat == 2 || mat == 3 || mat == 7) ? (normalize(normO) * twoSide) : n0;
 
     float dist = length(wp - camG);
-    float ts = max(uv0.x, 0.5);
+    // The far seabed occupies a wide band at eye level. Once the detail
+    // grain is subpixel, keep the relief, sediment tint and dynamic caustic
+    // shadows using a single planar lobe. Within 24 m use the full stack.
+    if ((mat == 0 && dist > 24.0) || (mat == 1 && dist > 38.0)) {
+        vec2 plane = abs(n0.y) > 0.62 ? wp.xz : (abs(n0.x) > abs(n0.z) ? wp.zy : wp.xy);
+        vec4 detail = texture(detailTex, plane*0.1 + vec2(1.85));
+        vec4 species = texture(groundTex, wp.xz / 384.0 + vec2(0.5));
+        float z = violetZone(wp, rootPos.w);
+        vec3 alb = mix(vec3(0.095,0.128,0.115), vec3(0.245,0.235,0.201), detail.a);
+        alb = mix(alb,vec3(0.20,0.06,0.18),species.r * ss(0.62,0.93,n0.y));
+        alb *= 0.45 + detail.b;
+        float light = sampleCausRGB(causTex, wp, dist, uTime).g;
+        vec3 col = alb * (ambLight(wp, n0, skyOcc, z) * vao
+             + sunE(wp.y,z) * skyOcc * sat(dot(n0,SUN_DIR)) * (0.12 + light*2.45));
+        col += evalOneSonarSurface(wp,alb,detail.b,0.3,z,uSonar0Pos,uSonar0Meta);
+        col += evalOneSonarSurface(wp,alb,detail.b,0.3,z,uSonar1Pos,uSonar1Meta);
+        outColor = abyssalTonemap(applyUnderwaterFog(col, wp, camG, skyOcc, z), rootRot.z);
+        return;
+    }
+    // Local coordinates follow the wreck as a rigid body. The ship has its
+    // own two-tap longitudinal grain instead of the rock triplanar stack.
+    if (mat == 3 || mat == 7) {
+        vec3 view = normalize(camG - wp);
+        float zone = violetZone(wp, rootPos.w);
+        float inside = ss(5.5,4.3,abs(op.z)) * ss(0.05,-0.68,op.y);
+        float ndl = sat(dot(n0,SUN_DIR));
+        float gloss = sat(dot(n0,normalize(view+SUN_DIR)));
+        float front = sat(dot(n0,view));
+        float rim = (1.0-front)*(1.0-front);
+        float cabin = ss(6.3,1.4,length(op-vec3(0.0,-2.2,-0.6))) * inside;
+        vec3 sun = sunE(wp.y,zone) * ndl * (1.0-inside*0.94);
+        vec3 fill = ambLight(wp,n0,skyOcc,zone)*0.74 + vec3(0.42,0.32,0.23)*cabin;
+        vec3 albedo;
+        vec3 color;
+        if (mat == 3) {
+            bool sideBoard = sd > 0.52 && sd < 0.75;
+            float axial = sd > 0.8 ? op.y : (sideBoard ? op.z : op.x);
+            float lateral = sd > 0.8 ? op.x+op.z :
+                (sd > 0.28 && sd < 0.46 ? atan(op.z,2.0-op.y)*4.9 : (abs(on.y)>0.7 ? op.z : op.y));
+            vec4 knot = texture(detailTex,vec2(axial*.049,lateral*.33));
+            float bent = lateral + .084*(knot.a-.5) + .008*sin(axial*2.5+lateral*9.0);
+            vec4 fiber = texture(detailTex,vec2(axial*.085,bent*1.28));
+            float grain = sat(.67*fiber.b+.35*knot.a+.070*sin(bent*129.0+knot.r*6.0+fiber.r*3.0));
+            albedo = mix(vec3(.125,.051,.016),vec3(.61,.30,.095),grain);
+            float contact = 1.0;
+            if (skyOcc < 0.60) {
+                float pitch = (op.y+3.85)/.53;
+                contact = .53+.47*ss(.49,.408,abs(fract(pitch+.5)-.5));
+                contact *= .57+.43*ss(0.0,.19,sideBoard ? abs(op.z+1.8) : abs(abs(op.x)-1.65));
+                albedo *= .92+.17*hs(floor(pitch+.5));
+            }
+            float caus = dist<38.0 ? sampleCausScalar(causTex,causUV(wp)/3.3,uTime) : .58;
+            color = albedo * (fill + sun*(.31+1.24*caus)) * contact * vao;
+            color += vec3(.12,.20,.21)*rim*.29 + sun*pow(gloss,38.0)*.22;
+            color += vec3(.42,.22,.09)*ss(-8.5,-15.5,op.x)*ss(.5,4.8,op.y);
+        } else if (sd < .92) {
+            // G identifies the three notes independently of position.
+            // Negative signal = -(1-based note + half step for treble).
+            float note = max(-uSonar0Meta.w,0.0);
+            float key = sd*4.0;
+            float hit = (sd>.15 ? 1.0 : 0.0) * ss(.38,.1,abs(key-floor(note)));
+            float high = hit>.5 ? step(.25,fract(note)) : (abs(key-2.0)<.1 || sd<.15 ? 1.0 : 0.0);
+            vec3 tint = mix(vec3(.036,.59,.84),vec3(1.0,.49,.105),high);
+            if (vao < .60) {
+                // Tarnished copper with a polished lip and a cool edge.
+                albedo = vec3(.56,.233,.069);
+                color = albedo*(vec3(.27,.19,.14)+fill+sun*.46);
+                color += vec3(.86,.48,.22)*pow(gloss,42.0)*.78 + vec3(.12,.28,.27)*rim;
+                color += tint * (.042 + hit*.14);
+            } else if (vao < .73) {
+                albedo = vec3(.025,.085,.103);
+                color = albedo*fill + tint*(.102 + .108*rim + hit*.265)
+                      + vec3(.46,.68,.74)*pow(gloss,58.0)*.48;
+            } else {
+                float lit = 1.0 - abs(step(.90,vao)-high);
+                float breath = .94 + .06*sin(uTime*2.4+key);
+                albedo = tint;
+                color = tint * (.065 + lit*(.78*breath + hit*1.18 + .30*sat(uSonar0Meta.w)));
+            }
+        } else {
+            bool rope = vao < .70;
+            albedo = rope ? vec3(.14,.087,.042) : mix(vec3(.12,.64,.74),vec3(.91,.48,.13),ss(.88,.95,vao));
+            color = albedo * (rope ? fill+sun : vec3(.46+.15*rim));
+        }
+        color += evalHandAndTorch(wp,n0,view,albedo,.42,.28,zone,uHandPosL,uHandPosR,uTorchDir,.55);
+        color += evalOneSonarSurface(wp,albedo,.5,.28,zone,uSonar0Pos,uSonar0Meta);
+        color += evalOneSonarSurface(wp,albedo,.5,.28,zone,uSonar1Pos,uSonar1Meta);
+        outColor = abyssalTonemap(applyUnderwaterFog(color,wp,camG,skyOcc,zone),rootRot.z);
+        return;
+    }
+    float ts = mat == 1 ? 1.0 : max(uv0.x, 0.5);
     TriSample A = triDetail(detailTex, op, on, 0.10 * ts);
-    TriSample B = triDetail(detailTex, op, on, 0.43 * ts);
-    TriSample C = triDetail(detailTex, op, on, 1.90 * ts);
+    TriSample B = A;
+    TriSample C = A;
+    // The sanctuary sculpture uses two specific skin samples below.
+    if (dist < 68.0) B = triDetail(detailTex, op, on, 0.43 * ts);
+    if (dist < 26.0 && (mat != 2 || dist < 10.0)) C = triDetail(detailTex, op, on, 1.90 * ts);
     float nearRange = (tier > 1.5) ? 10.0 : 5.5;
     float fk = (tier > 0.5) ? (ss(nearRange, 1.4, dist) * float(mat <= 1)) : 0.0;
     TriSample F;
@@ -403,19 +531,6 @@ void solidFrag(
         alb = mix(vec3(0.44, 0.50, 0.52), vec3(0.10, 0.14, 0.17), ss(0.40, 0.62, sk.a * 0.6 + sk2.b * 0.5)) * (0.76 + 0.30 * B.h);
         alb = mix(alb, vec3(0.64, 0.68, 0.66), ss(0.62, 0.75, sk2.a) * 0.52);
         gloss = 0.90; bump = 0.32;
-    } else if (mat == 3) {
-        vec4 Wd = texture(detailTex, vec2(op.x * 0.06, (op.y + op.z) * 0.70));
-        alb = mix(vec3(0.13, 0.085, 0.05), vec3(0.36, 0.25, 0.14), Wd.b) * (0.6 + 0.5 * B.h);
-        float pk = fract(atan(op.z, 2.0 - op.y) * 7.0);
-        float seam = 1.0 - ss(0.0, 0.12, min(pk, 1.0 - pk));
-        alb *= 0.38 + 0.62 * (1.0 - seam);
-        alb = mix(alb, vec3(0.08, 0.24, 0.18), ss(0.48, 0.70, A.c) * 0.62);
-        // Mysterious amber-aqua light spill from stern captain's cabin & hull breaches + glowing seam moss
-        float cabinSpill = ss(-8.5, -15.5, op.x) * ss(0.5, 4.8, op.y) * (0.78 + 0.22 * sin(uTime * 2.1 + op.z));
-        float holdSpill = ss(8.5, 1.0, length(op - vec3(1.0, -2.0, 0.0))) * ss(0.55, 0.85, A.c);
-        emi = vec3(1.00, 0.62, 0.22) * cabinSpill * 0.34
-            + vec3(0.14, 0.86, 0.96) * (holdSpill * 0.28 + seam * ss(0.55, 0.82, C.h) * 0.24);
-        gloss = 0.24; bump = 0.75; flu = 0.25;
     } else if (mat == 4) {
         float hue = fract(sd * 7.31);
         alb = mix(vec3(0.62, 0.18, 0.09), vec3(0.68, 0.38, 0.11), fract(hue * 3.0));
@@ -439,7 +554,12 @@ void solidFrag(
         float ciliaRim = ss(0.92, 1.0, vao) * (0.65 + 0.35 * sin(uTime * 2.4 + wp.x * 9.0 + wp.z * 9.0));
         float pulse = 0.76 + 0.24 * sin(uTime * 1.4 + sd * 30.0);
         emi = alb * (0.06 + vein * 0.68 * pulse) + mix(alb, vec3(0.45, 0.98, 1.0), 0.55) * ciliaRim * 0.65;
-        gloss = 0.30; bump = 1.45; flu = 0.88;
+        float pores = ss(0.63, 0.81, C.c) * ss(9.0, 1.2, dist);
+        alb *= 1.0 - 0.43 * pores;
+        // Sonar metadata W is independent of wave activity. Positive = bloom,
+        // negative = index of the sounding chamber from port to starboard.
+        emi += max(uSonar0Meta.w, 0.0) * (alb + vec3(0.05,0.32,0.24)) * (0.5 + pulse + pores);
+        gloss = 0.24 + 0.18 * C.c; bump = 1.45; flu = 0.88;
     } else if (mat == 6) {
         // Hydrothermal Volcanic Black-Smoker Chimneys: basalt crust + pulsing molten-gold & cyan mineral fissures!
         alb = mix(vec3(0.045, 0.055, 0.068), vec3(0.16, 0.13, 0.10), B.h * 0.8);
@@ -450,19 +570,6 @@ void solidFrag(
         vec3 magmaCol = mix(vec3(1.00, 0.54, 0.10), vec3(0.20, 0.96, 0.92), z * 0.45 + 0.25 * (1.0 - craterHeat));
         emi = magmaCol * (fissure * 1.25 + craterHeat * 1.85) * throb;
         gloss = 0.35; bump = 1.85; flu = 0.70;
-    } else if (mat == 7) {
-        // Shipwreck Mysterious Cabin Lantern Portals (vao > 0.70) & Draped Wet Rigging Cables (vao <= 0.70)
-        if (vao > 0.70) {
-            float isAmber = ss(0.88, 0.95, vao);
-            float flicker = 0.82 + 0.18 * sin(uTime * 3.1 + posO.z * 2.5) * cos(uTime * 1.9 + posO.x);
-            vec3 lCol = mix(vec3(0.16, 0.94, 1.00), vec3(1.00, 0.68, 0.24), isAmber);
-            alb = lCol * 0.45;
-            emi = lCol * (1.75 + 0.55 * B.h) * flicker;
-            gloss = 0.65; bump = 0.25; flu = 0.50;
-        } else {
-            alb = mix(vec3(0.10, 0.08, 0.055), vec3(0.18, 0.22, 0.14), B.c) * (0.65 + 0.5 * C.h);
-            gloss = 0.18; bump = 1.25; flu = 0.12;
-        }
     } else if (mat == 8) {
         // Pandora Bioluminescent Reef Mushrooms: earthy-teal curved stems + glowing spotted umbrella caps & gills!
         float hue = fract(sd * 9.17);
@@ -518,6 +625,9 @@ void solidFrag(
     float ao = vao * ss(0.10, 0.58, hgt);
     float sunVis = mix(0.28, 1.0, ss(0.15, 0.85, skyOcc));
     vec3 E = sunE(wp.y, z) * sunVis;
+    // Project the tilted hull shadow down-sun onto reef and canyon.
+    vec2 hull = wp.xz + SUN_DIR.xz * ((-23.0 - wp.y) / SUN_DIR.y) - vec2(59.5, 6.0);
+    E *= 1.0 - ss(-24.0, -29.0, wp.y) * ss(1.16, 0.65, length(hull / vec2(5.8, 17.0))) * 0.84;
     float ndl = sat(dot(N, L));
     vec3 am = (ambLight(wp, N, skyOcc, z) + sideLight(wp, N, skyOcc, z)) * ao;
     vec3 dl = E * ndl * (0.12 + mix(vec3(0.33), ca, ss(0.08, 0.45, dot(n0, L))) * 2.45);
@@ -648,25 +758,43 @@ void floraFrag(
         spc = vec3(0.22, 0.95, 1.0);
     }
 
-    float ca = sampleCausSimple(causTex, wp, dist, uTime);
+    // Keep near relief, pigments and dew beads. Across the 12–16 m
+    // band the two moving caustic octaves converge to their broader lobe.
+    // Both paths share the light, transmission, hand, sonar and fog terms.
+    float canopy = (ty <= 4 && ty != 2) ? ss(12.0,16.0,dist) : 0.0;
     vec3 V = normalize(camG - wp);
     vec3 L = SUN_DIR;
     float z = violetZone(wp, rootPos.w);
-    vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
-
-    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float ndl = dot(n, L);
-    vec3 alb = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
-             * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
-             * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
-    float ndv = sat(dot(n, V));
-    vec3 ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
-    alb = mix(alb, alb * 0.5 + ir * vec3(0.18, 0.15, 0.34), pr.z * (1.0 - ndv) * 0.85);
-
+    vec3 E = sunE(wp.y, z) * mix(0.35, 1.0, skyOcc);
     float tr = (max(-ndl, 0.0) * 0.85 + 0.15) * pr.y;
-    vec3 trc = alb * mix(vec3(1.0), vec3(1.5, 1.4, 0.75), sat(pr.y) * (1.0 - pr.z));
-    vec3 am = (ambLight(wp, n, skyOcc, z) + ambLight(wp, -n, skyOcc, z) * pr.y * 0.55 * vec3(1.1, 1.15, 0.7)
-             + sideLight(wp, n, skyOcc, z) * 0.6) * mix(0.45, 1.0, uv0.y);
+    vec3 scatter = mix(vec3(1.0), vec3(1.5, 1.4, 0.75), pr.y * (1.0 - pr.z));
+    vec3 am = ambLight(wp,n,skyOcc,z);
+    float ca = 0.0;
+    vec3 alb = col * mix(.42,1.0,ss(.0,.22,abs(uv0.x))) * mix(.52,1.14,uv0.y);
+    vec3 ir = vec3(0.0);
+    float ndv = sat(dot(n, V));
+    vec3 broad = am*(1.0+.58*pr.y);
+    if (canopy > 0.0) {
+        float surface = texture(causTex,causUV(wp)/4.1 + uTime*vec2(.032,.021)).r;
+        ca = mix(min(surface*4.0,2.5),.33,ss(35.0,100.0,dist));
+    }
+    if (canopy < 1.0) {
+        ca = mix(sampleCausSimple(causTex,wp,dist,uTime),ca,canopy);
+        vec4 lt = texture(detailTex, vec2(uv0.x * 0.13 + s1 * 3.7, uv0.y * 0.8 + s2 * 5.3));
+        vec3 relief = col * (0.72 + 0.28 * ss(0.0, 0.25, abs(uv0.x))) * mix(0.52, 1.14, uv0.y)
+              * (1.0 - 0.40 * ss(30.0, 8.0, dist) * ss(0.6, 1.0, sin(uv0.y * 40.0 - abs(uv0.x) * 7.0 + s1 * 40.0)))
+              * (0.58 + 0.42 * ss(0.0, 0.13, abs(uv0.x))) * (0.52 + 0.96 * lt.b) * (0.68 + 0.65 * lt.a);
+        if (pr.z > 0.0) {
+            ir = 0.5 + 0.5 * cos(ABY_TAU * (vec3(0.0, 0.33, 0.67) + ndv * 1.1 + s1 * 0.22 + uv0.y * 0.5 + 0.55));
+            relief = mix(relief,relief*.5+ir*vec3(.18,.15,.34),pr.z*(1.0-ndv)*.85);
+            ir *= 1.0-canopy;
+        }
+        alb = mix(relief,alb,canopy);
+        am += ambLight(wp,-n,skyOcc,z)*pr.y*.55*vec3(1.1,1.15,.7)+sideLight(wp,n,skyOcc,z)*.6;
+    }
+    am = mix(am,broad,canopy)*mix(.45,1.0,uv0.y);
+    vec3 trc = alb*scatter;
     vec3 c = E * (0.07 + ca * 1.5) * (alb * max(ndl, 0.0) + trc * tr) + alb * am;
     vec3 H = normalize(V + L);
     c += E * (pow(sat(dot(n, H)), 40.0) * (0.45 + ir * pr.z * 2.0) + pow(sat(dot(n, H)), 9.0) * 0.07)
@@ -685,21 +813,21 @@ void floraFrag(
         float web = pow(0.5 + 0.5 * sin(uv0.y * 42.0 + abs(uv0.x) * 14.0), 4.0);
         float pulse = 0.76 + 0.24 * sin(uTime * 1.6 + s1 * 18.0);
         c += spc * (edgeLace * 0.65 + web * 0.38) * (pulse + sonarEx * 1.10) * 0.72;
-    } else {
+    } else if (canopy < 1.0) {
         float hasGlint = step(hs(s1 * 91.7 + s2 * 37.1), pr.x);
         float tw = pow(0.5 + 0.5 * sin(uTime * (0.5 + s2 * 1.4) + s1 * 90.0), 5.0);
         float m = ss(0.2, 0.0, abs(uv0.y - (0.35 + 0.45 * s2))) * (1.0 - uv0.x * uv0.x);
-        c += spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
+        c += (1.0-canopy) * spc * hasGlint * (0.1 + tw) * m * (0.35 + E.g * 1.2) * 0.65;
         // Sparkling bioluminescent dewdrop orbs clinging along sunlit kelp frond margins!
         if (ty == 0 || ty == 3 || ty == 4 || ty == 10) {
             float edgeBand = ss(0.66, 0.96, abs(uv0.x)) * ss(0.15, 0.45, uv0.y) * ss(0.98, 0.82, uv0.y);
             float dewBead = pow(0.5 + 0.5 * sin(uv0.y * 26.0 + s2 * 40.0), 10.0) * edgeBand;
             float dewTw = 0.55 + 0.45 * sin(uTime * 2.4 + s1 * 50.0 + uv0.y * 12.0);
-            c += mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
+            c += (1.0-canopy) * mix(spc, vec3(0.55, 1.0, 0.96), 0.5) * dewBead * dewTw * ss(20.0, 2.5, dist) * 0.88;
         }
-        if (sonarEx > 0.001) {
-            c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
-        }
+    }
+    if (ty != 8 && ty != 9 && sonarEx > 0.001) {
+        c += mix(spc, vec3(0.25, 0.96, 1.0), 0.5) * sonarEx * (0.28 + 0.42 * uv0.y);
     }
 
     c += evalHandAndTorch(wp, n, V, alb, 0.25, pr.w, z, uHandPosL, uHandPosR, uTorchDir, ca);
@@ -749,8 +877,8 @@ void creatureVert(
         float zNorm = vcol.a; // 0 nose -> 1 fluke tips -> 1.28 trailing spirit ribbons
         float pecSpan = uv1.x; // 0 torso -> 1 pectoral wingtip
         float ex = clamp(mantaExcite, 0.0, 1.0);
-        float swimFreq = 0.92 + ex * 0.30;
-        float ph = uTime * swimFreq + mantaPhase;
+        // mantaPhase carries the CPU-integrated surge, avoiding jumps on hits.
+        float ph = uTime * 0.92 + mantaPhase;
         float tailAmp = 0.14 + 1.48 * pow(clamp(zNorm, 0.0, 1.32), 1.95);
         float bodyWave = sin(ph - zNorm * 4.4) * tailAmp * (1.0 + ex * 0.26);
         float headPitch = -0.18 * sin(ph) * (1.0 - ss(0.0, 0.36, zNorm));
@@ -788,8 +916,10 @@ void creatureVert(
         interactOff += (sw0.yzw * sw0.x + sw1.yzw * sw1.x) * (0.55 + 0.30 * h.x);
 
         vec3 l = lp * sz * (0.75 + 0.5 * h.z);
-        float tailFreq = 9.0 + waveBoost * 6.0;
-        l.z += sin(uTime * tailFreq + s * 50.0 + l.x * 5.0) * (0.22 + waveBoost * 0.08) * (0.25 * sz - l.x);
+        // Nearby schools gather into a tighter orbit when the hold awakens.
+        float reunion = sat(uSonar0Meta.w) * ss(70.0, 32.0, length(center.xz - vec2(53.0, 12.0)));
+        fishAnchor = mix(fishAnchor, center + (P - center) * 0.55 + off, reunion);
+        l.z += sin(uTime * 9.0 + waveBoost * 1.5 + s * 50.0 + l.x * 5.0) * (0.22 + waveBoost * 0.08) * (0.25 * sz - l.x);
         vec3 targetGarden = fishAnchor + interactOff + T * l.x + Up * l.y + S * l.z;
         vec3 dGarden = targetGarden - posO;
         outOffset = gardenToStageDir(dGarden, rootRot);
@@ -846,10 +976,24 @@ void creatureFrag(
         outColor = abyssalTonemap(applyUnderwaterFog(c, wp, camG, 0.92, z), rootRot.z);
     } else if (vcol.r > 0.45) {
         // 28m Living Abyssal Leviathan (Bioluminescent Ghost Blue Whale) with 2048x2048 constellation skin!
-        vec4 tx = texture(detailTex, uv0); // R=skin/pleats, G=micro-bump, B=constellation veins, A=subsurface halo
+        // Reconstruct longitudinal UV from the anatomical station on the
+        // torso. The mouth and eye stay registered even if V is inverted.
+        vec2 chart = uv0;
+        if (uv1.x < .01 && vcol.b < .01) chart.y = min(.84, vcol.a*(.84*28.0/26.1));
+        vec4 tx = texture(detailTex, chart); // skin, micro-bump, veins, halo
         vec3 ca = (rootRot.w > 0.5) ? sampleCausRGB(causTex, wp, dist, uTime)
                                     : vec3(sampleCausSimple(causTex, wp, dist, uTime));
-        vec3 N = normalize(n + (vec3(tx.g - 0.5, 0.0, (tx.r - 0.5) * 0.6)) * 0.45);
+        // Derivatives follow the animated silhouette, including bank and fluke.
+        vec3 dx = dFdx(wp), dy = dFdy(wp);
+        vec2 du = dFdx(chart), dv = dFdy(chart);
+        vec3 geometric = normalize(cross(dx, dy) + 1e-10 * n);
+        geometric *= dot(geometric, V) < 0.0 ? -1.0 : 1.0;
+        vec3 base = normalize(mix(n * (dot(n,V) < 0.0 ? -1.0 : 1.0), geometric, 0.62));
+        vec3 tangent = normalize(dx * dv.y - dy * du.y + n * 1e-10) * sign(du.x * dv.y - du.y * dv.x);
+        float belly = ss(0.22, 0.08, abs(uv0.x - 0.5)) * ss(0.53, 0.28, chart.y);
+        float ridge = sin(uv0.x * ABY_TAU * 48.0) * belly * ss(28.0, 6.0, dist);
+        vec3 N = normalize(base + tangent * ((tx.g-0.5)*0.24 + ridge * 0.13)
+                        + cross(base,tangent) * ((tx.r-0.5)*0.10));
         float ndv = sat(dot(N, V));
         float fres = pow(1.0 - ndv, 2.35);
         float zNorm = vcol.a; // 0 nose -> 1 fluke tips
@@ -863,12 +1007,16 @@ void creatureFrag(
         vec3 E = sunE(wp.y, z);
         vec3 fillN = vec3(N.x, abs(N.y) * 0.60 + 0.28, N.z);
         vec3 c = finTint * (E * sat(dot(N, L)) * (0.28 + ca * 1.15) + ambLight(wp, fillN, 0.96, z) * 1.28 + sideLight(wp, N, 1.0, z) * 0.90);
-        c += E * pow(sat(dot(N, normalize(V + L))), 34.0) * (0.35 + ca * 0.85) * 0.55;
+        float wet = sat(dot(N, normalize(V + L)));
+        c += E * (pow(wet, mix(32.0, 92.0, tx.g)) * 0.42 + pow(wet, 9.0)*0.08) * (0.35 + ca * 0.85);
+        c += vec3(0.12, 0.28, 0.34) * belly * (0.64 + ridge*0.20 + tx.r*0.28);
+        c += E * max(finMask, flukeMask) * sat(dot(-N,L)) * 0.24;
 
         // Traveling head-to-tail bioluminescent breathing wave + dramatic cascading sonar-response pulse!
         float breatheWave = 0.55 + 0.45 * sin(uTime * 1.35 - zNorm * 6.8 + mantaPhase);
+        float waveDist = (zNorm - (1.0 - sat(ex))) * 3.8;
         float sonarCascade = (ex > 0.01)
-            ? (ex * (0.65 + 1.45 * exp(-pow((zNorm - (1.0 - clamp(ex, 0.0, 1.0))) * 3.8, 2.0))))
+            ? (ex * (0.65 + 1.45 * exp(-waveDist * waveDist)))
             : 0.0;
         vec3 veinColA = mix(vec3(0.12, 0.92, 1.00), vec3(0.45, 0.98, 0.88), zNorm);
         vec3 veinColB = mix(vec3(0.52, 0.42, 1.00), vec3(1.00, 0.78, 0.38), sonarCascade * 0.45);
@@ -882,6 +1030,13 @@ void creatureFrag(
         c += mix(vec3(0.18, 0.86, 1.00), vec3(0.68, 0.54, 1.00), z * 0.45 + flukeMask * 0.3)
            * fres * (0.48 + 0.42 * max(finMask, flukeMask) + sonarCascade * 0.95);
 
+        // Keep the iris and jaw crease dark against the luminous brow.
+        if (chart.y<.20 && uv1.x<.01) {
+            float cheek = min(uv0.x,1.0-uv0.x)*2.0;
+            float eye = length(vec2((chart.y-.157)*25.73,(cheek-.48)*5.74));
+            c = mix(c,vec3(.005,.011,.018)+vec3(.63,.88,.82)*tx.b,ss(.178,.147,eye));
+            c *= .38 + .62*ss(.012,.08,tx.r);
+        }
         c += evalHandAndTorch(wp, N, V, finTint, 0.65, 0.75, z, uHandPosL, uHandPosR, uTorchDir, ca.g);
         outColor = abyssalTonemap(applyUnderwaterFog(c, wp, camG, 0.95, z), rootRot.z);
     } else if (vcol.r > 0.20) {
@@ -910,6 +1065,16 @@ void creatureFrag(
         c += vec3(0.18, 0.95, 1.0) * stripe * (0.45 + sonarEx * 0.95);
         if (sonarEx > 0.001) {
             c += mix(vec3(0.30, 0.96, 1.0), vec3(1.0, 0.84, 0.42), goldFish) * sonarEx * 0.42;
+        }
+        if (dist < 16.0) {
+            vec2 eye = uv1 - vec2(.309,.031);
+            float pupil = length(eye);
+            float gill = abs(uv1.x-.203-uv1.y*uv1.y*3.2);
+            float nearFish = ss(16.0,9.0,dist);
+            c *= 1.0 - nearFish*ss(.023,.006,gill)*ss(.112,.06,abs(uv1.y))*.63;
+            vec3 iris = mix(vec3(.006,.018,.03),vec3(.72,.80,.51),ss(.022,.034,pupil));
+            iris += vec3(.91,.98,1.0)*ss(.012,.005,length(eye-vec2(.009,.009)));
+            c = mix(c,iris,ss(.046,.037,pupil)*nearFish);
         }
         c += evalHandAndTorch(wp, n, V, alb, 0.65, 0.30, z, uHandPosL, uHandPosR, uTorchDir, 0.5);
         outColor = abyssalTonemap(applyUnderwaterFog(c, wp, camG, 0.92, z), rootRot.z);
@@ -946,16 +1111,18 @@ void jellyVert(
 
     vec3 dG = vec3(0.0, bobY, 0.0);
     if (partType < 0.45) {
-        float bellExpand = pulse * 0.14 * sin(v * 3.14159);
+        float bellV = (partType > 0.12 && partType < 0.25) ? 1.0 : v;
+        float bellExpand = pulse * 0.14 * sin(bellV * 3.14159);
         dG.x += uv1.x * bellExpand;
         dG.z += uv1.y * bellExpand;
-        dG.y += -pulse * 0.07 * v;
+        dG.y -= pulse * 0.07 * bellV;
     } else {
         float wave = sin(cycle - v * 4.5) + excite * 0.55 * sin(uTime * 5.2 - v * 7.0 + phase);
         float wave2 = cos(cycle * 0.85 - v * 3.2 + phase);
         float amp = (partType > 0.75) ? 0.24 : 0.14;
-        dG.x += (uv1.x * 0.08 * pulse) + wave * amp * v;
-        dG.z += (uv1.y * 0.08 * pulse) + wave2 * amp * v;
+        dG.y -= pulse * 0.07 * (partType > 0.75 ? 1.0 : v);
+        dG.x += (uv1.x * 0.08 * pulse + wave * amp) * v * v;
+        dG.z += (uv1.y * 0.08 * pulse + wave2 * amp) * v * v;
     }
     outOffset = gardenToStageDir(dG, rootRot);
 }
@@ -1026,17 +1193,22 @@ void jellyFrag(
         // Cascading beaded nematocyst pearl pulses along crossed (+)-profile silk tentacles
         float beads = 0.45 + 0.95 * pow(0.5 + 0.5 * sin(v * 38.0 - uTime * 3.4 + phase), 4.5);
         vec3 beadCol = mix(mix(colA, colB, v), vec3(0.96, 0.99, 1.0), ss(1.0, 1.38, beads) * 0.55);
-        glow = beadCol * beads * (1.38 - 0.82 * v) * pulse;
+        float bulb = ss(.062,.014,v);
+        glow = beadCol * (beads + .57*bulb) * (1.38 - .82*v) * pulse;
     }
 
-    vec3 atten = exp(-sgCol(z) * dist) * ss(140.0, 75.0, dist) * ss(0.4, 1.2, dist);
-    outColor = abyssalTonemap(glow * atten * 0.88, rootRot.z);
-    outAlpha = 1.0;
+    float visible = ss(140.0, 75.0, dist) * ss(0.08, 0.32, dist);
+    vec3 atten = exp(-sgCol(z) * dist);
+    // Low-opacity bell transmits interior light; avoid accumulating a white core.
+    float coverage = partType < 0.25 ? 0.20 + 0.31*fres + 0.09*v : 0.75;
+    float diffuse = partType < 0.25 ? 0.34 : 0.46;
+    outColor = abyssalTonemap((glow * 1.6 + colA*diffuse) * atten, rootRot.z);
+    outAlpha = visible * coverage * ss(125.0, 32.0, dist);
 }
 '''
 
 # ---------------------------------------------------------------------------
-# 5. AbyssalWater (Overhead Ocean Surface + Exact Snell's Window — UNCHANGED)
+# 5. AbyssalWater (Overhead Ocean Surface + Snell's Window)
 # ---------------------------------------------------------------------------
 
 WATER_FRAG_GLSL = COMMON_GLSL + r'''
@@ -1054,11 +1226,11 @@ void waterFrag(
 
     vec2 d1 = vec2(uTime * 0.045, uTime * 0.025);
     vec2 d2 = vec2(-uTime * 0.032, uTime * 0.040);
-    vec2 s = ((texture(causTex, wp.xz / 13.0 + d1).ba * 2.0 - 1.0)
-            + (texture(causTex, wp.zx / 4.7 + d2 + vec2(0.2)).ba * 2.0 - 1.0) * 0.72) * fl;
-    if (tier > 0.5) {
-        s += (texture(causTex, wp.xz / 37.0 - d1 * 0.5 + vec2(0.6)).ba * 2.0 - 1.0) * 0.82 * fl;
-    }
+    vec2 s = vec2(0.0);
+    if (d < 260.0) s = (texture(causTex, wp.xz / 13.0 + d1).ba * 2.0 - 1.0) * fl;
+    if (d < 106.0) s += (texture(causTex, wp.zx / 4.7 + d2 + vec2(0.2)).ba * 2.0 - 1.0) * 0.72 * ss(106.0, 65.0, d);
+    if (tier > 0.5 && d < 72.0)
+        s += (texture(causTex, wp.xz / 37.0 - d1 * 0.5 + vec2(0.6)).ba * 2.0 - 1.0) * 0.82 * ss(72.0, 50.0, d);
     vec3 n = normalize(vec3(-s.x * 0.85, -1.0, -s.y * 0.85));
 
     float ci = sat(dot(V, -n));
@@ -1073,16 +1245,21 @@ void waterFrag(
             ss(0.0, 0.20, 1.0 - 1.798 * sin2)
         );
     }
+    float z = violetZone(wp, rootPos.w);
+    vec3 R = reflect(V, n);
+    if (k < -0.08) {
+        vec3 c = fogIn(wp, R, 300.0, z) * 1.18;
+        outColor = abyssalTonemap(applyUnderwaterFog(c, wp, camG, 1.0, z), rootRot.z);
+        return;
+    }
     vec3 rr = refract(V, n, 1.33);
     float sd = max(dot(rr, SUN_DIR), 0.0);
     float fr = pow(1.0 - sqrt(max(k, 0.0)), 5.0);
     float crestSparkle = pow(sat(length(s) * 0.72), 4.0) * (0.45 + 0.55 * pow(sd, 8.0));
     vec3 sky = (vec3(0.32, 0.84, 1.0) * 1.40 * clamp(1.0 + 3.6 * (s.x * 0.6 - s.y * 0.8), 0.28, 3.1)
-              + vec3(1.0, 0.96, 0.88) * (pow(sd, 48.0) * 1.65 + pow(sd, 360.0) * 11.5)
+              + vec3(1.0, 0.96, 0.88) * (pow(sd, 48.0) * 1.65 + pow(sd, 360.0) * 5.8)
               + vec3(0.75, 0.98, 1.0) * crestSparkle * 1.25) * (1.0 - fr);
 
-    float z = violetZone(wp, rootPos.w);
-    vec3 R = reflect(V, n);
     vec3 refl = fogIn(wp, R, 300.0, z) * 1.18 + vec3(0.18, 0.68, 0.88) * crestSparkle * 0.35;
     // Luminous silver-aqua refraction halo right around the Snell's Window perimeter
     float rimRing = ss(-0.08, 0.06, k) * ss(0.32, 0.05, k);
@@ -1116,7 +1293,7 @@ void skyFrag(vec3 posW, vec3 camW, vec4 rootPos, vec4 rootRot, out vec3 outColor
 FX_VERT_GLSL = COMMON_VERT_GLSL + r'''
 void fxVert(
     vec3 posO, vec3 camW, vec4 vcol, vec2 uv0, vec2 uv1, vec4 uv2,
-    float uTime, vec4 rootPos, vec4 rootRot, vec4 uSwimFlow,
+    float uTime, vec4 rootPos, vec4 rootRot, vec4 uSwimFlow, vec4 uEyeCenter,
     out vec3 outOffset
 ) {
     float mode = vcol.r;
@@ -1135,7 +1312,7 @@ void fxVert(
         return;
     }
 
-    vec3 camG = stageToGardenPos(camW, rootPos, rootRot);
+    vec3 camG = uEyeCenter.w > 0.5 ? uEyeCenter.xyz : stageToGardenPos(camW, rootPos, rootRot);
     vec3 targetG = posO;
     float sz = 0.04;
     vec3 stretchDir = vec3(0.0);
@@ -1171,6 +1348,7 @@ void fxVert(
         float d = length(p - camG);
         float baseSz = 0.007 + 0.015 * uv1.x * uv1.x;
         sz = (p.y > -0.35 || d > 4.6) ? 0.0 : baseSz;
+        sz *= ss(4.06, 3.55, d) * ss(0.32, 0.62, d);
         targetG = p;
     } else if (mode < 0.90) {
         // Tyndall Sunlit Micro-Dust Motes (16m cube — sparkle vividly inside sunlit god-ray shafts!)
@@ -1181,7 +1359,7 @@ void fxVert(
         p = camG + (fract((p - camG) / B + vec3(0.5)) - vec3(0.5)) * B;
         float d = length(p - camG);
         float baseSz = 0.010 + 0.022 * uv1.x * uv1.x;
-        sz = (p.y > -0.35 || d > 9.5) ? 0.0 : max(baseSz, d * 0.0012);
+        sz = (p.y > -0.35 || d > 9.5) ? 0.0 : max(baseSz, d * 0.0012) * ss(7.84, 6.9, d);
         targetG = p;
     } else {
         float B = 36.0;
@@ -1191,7 +1369,7 @@ void fxVert(
         p = camG + (fract((p - camG) / B + vec3(0.5)) - vec3(0.5)) * B;
         float d = length(p - camG);
         float baseSz = 0.015 + 0.048 * uv1.x * uv1.x * uv1.x;
-        sz = (p.y > -0.4) ? 0.0 : max(baseSz, d * 0.0014);
+        sz = (p.y > -0.4) ? 0.0 : max(baseSz, d * 0.0014) * ss(17.8, 16.0, d);
         targetG = p;
 
         // Subtle organic marine-snow elongation during high-speed sprint or brisk vertical climb/dive
@@ -1237,22 +1415,17 @@ void fxFrag(
     float mode = vcol.r;
 
     if (mode < 0.06) {
-        // Ultra-feathered Volumetric God Rays with smooth Gaussian silhouette & longitudinal breathing shimmer!
-        vec3 N = normalize(stageToGardenDir(normW, rootRot));
-        float edge = pow(abs(dot(N, -rd)), 2.35);
-        float verticalFade = ss(0.0, 0.20, uv0.y) * ss(1.0, 0.24, uv0.y);
-        float nearFade = ss(2.8, 10.5, d) * ss(155.0, 44.0, d);
-        vec2 q = causUV(wp);
-        float pat1 = sampleCausScalar(causTex, q / 17.0 + vec2(vcol.b, 0.0), uTime * 0.55);
-        float pat2 = sampleCausScalar(causTex, q.yx / 9.0 + vec2(0.31), uTime * 0.42);
-        float breathe = 0.84 + 0.16 * sin(uv0.y * 8.5 - uTime * 0.78 + vcol.b * 20.0);
-        float streaks = (0.42 + 0.78 * ss(0.12, 0.90, pat1 * 0.48) * (0.60 + 0.40 * ss(0.08, 0.78, pat2 * 0.48))) * breathe;
-        float mu = max(dot(rd, SUN_DIR), 0.0);
-        float phase = mix(0.55 + 1.25 * mu * mu, 0.88, z);
-        vec3 wc = mix(vec3(0.24, 0.84, 1.00), vec3(0.76, 0.62, 1.00), z);
-        vec3 depthExt = exp(-sgCol(z) * d * 0.28 + kdCol(z) * (min(wp.y, 0.0) / SUN_DIR.y) * 0.34);
-        vec3 rayCol = wc * SUNC * depthExt * edge * verticalFade * nearFade * streaks * phase * vcol.g * 0.82;
-        outColor = clamp(pow(max(rayCol * rootRot.z, vec3(0.0)), vec3(1.35)), vec3(0.0), vec3(0.65));
+        // Closed shafts draw one wall only. A single spectral approximation
+        // accounts for distance and depth instead of three exp/pow pairs.
+        float edge = dot(normW, (camW - posW)/d);
+        float fade = ss(2.8,10.5,d)*ss(128.0,46.0,d);
+        float ripple = texture(causTex, causUV(wp)/14.0 + vec2(vcol.b,uTime*0.018)).r;
+        float mu = max(dot(rd,SUN_DIR),0.0);
+        float gain = uv1.x * edge*edge * fade * (0.48 + ripple*0.56)
+                   * (0.55 + 1.25*mu*mu) * rootRot.z * 1.72;
+        float t = max(0.0, gain * exp2(-0.0095*d));
+        vec3 tint = mix(vec3(0.15,1.36,1.64),vec3(1.10,0.91,1.65),rootPos.w);
+        outColor = min(vec3(0.65), tint * t * sqrt(t));
         outAlpha = 1.0;
     } else if (mode < 0.20) {
         // Hydrothermal Vent Shimmering Golden-Cyan Mineral Light Plume (ADD)
@@ -1269,17 +1442,29 @@ void fxFrag(
         outColor = clamp(pow(max(plumeCol * rootRot.z, vec3(0.0)), vec3(1.35)), vec3(0.0), vec3(0.68));
         outAlpha = 1.0;
     } else if (mode < 0.45) {
-        float an = atan(uv0.y, uv0.x + 1e-4);
         float big = ss(0.04, 0.22, vcol.g);
-        float r = length(uv0) / (0.90 + big * 0.05 * sin(an * 3.0 + uTime * 5.0 + vcol.b * 40.0) + big * 0.02 * sin(an * 5.0 - uTime * 7.0));
+        float radius = .90;
+        if (big > 0.0) {
+            float an = atan(uv0.y, uv0.x + 1e-4);
+            radius += big * (0.05*sin(an*3.0+uTime*5.0+vcol.b*40.0)+0.02*sin(an*5.0-uTime*7.0));
+        }
+        float r = length(uv0)/radius;
         float disc = 1.0 - ss(0.90, 1.0, r);
         if (disc < 0.01) { outColor = vec3(0.0); outAlpha = 0.0; return; }
         float rim = ss(0.52, 0.98, r);
         float hl = ss(0.34, 0.0, length(uv0 - vec2(-0.36, 0.42))) + 0.5 * ss(0.22, 0.0, length(uv0 - vec2(0.40, -0.42)));
         float thermal = ss(28.0, 22.0, uv1.x) * ss(2.0, 2.5, vcol.a);
         vec3 E = sunE(wp.y, z);
-        vec3 hi = fogIn(wp, vec3(0.0, 1.0, 0.0), 80.0, z) * 1.5;
-        vec3 lo = fogIn(wp, vec3(0.0, -1.0, 0.0), 80.0, z);
+        // Both poles of the bubble see the same local extinction. Evaluate
+        // their shared depth term once and keep the directional response.
+        vec3 medium = mix(KD,KDF,z);
+        vec3 sigma = sgCol(z);
+        vec3 above = sigma-medium;
+        above = mix(above,vec3(.001),step(abs(above),vec3(.0005)));
+        vec3 below = sigma+medium;
+        vec3 source = mix(WCOL,PCOL,z)*sigma*exp(medium*min(wp.y,0.0));
+        vec3 hi = source * ((1.0-exp(-above*80.0))/above) * 2.7048;
+        vec3 lo = source * ((1.0-exp(-below*80.0))/below) * 1.52;
         vec3 thermalTint = mix(vec3(0.28, 0.96, 1.0), vec3(1.0, 0.76, 0.30), 0.55);
         vec3 c = mix(lo, hi, ss(-0.5, 0.8, uv0.y + rim * 0.4)) * (0.55 + 1.25 * rim) + E * hl * 1.8
                + thermalTint * thermal * (0.55 + 1.15 * rim);
@@ -1969,6 +2154,7 @@ def Xform "Root"
         float4 inputs:rootPos = (0, 0, 0, 0)
         float4 inputs:rootRot = (1, 0, 0.62, 1)
         float4 inputs:uSwimFlow = (0, 0, 0, 0)
+        float4 inputs:uEyeCenter = (0, 0, 0, 0)
         asset inputs:causTex = @../Assets/placeholder_caus.png@
         token outputs:mtlx:surface.connect = </Root/AbyssalFx/UnlitSurface.outputs:out>
         token outputs:spatial:vertex.connect = </Root/AbyssalFx/GeomMod.outputs:out>
@@ -1984,7 +2170,7 @@ def Xform "Root"
 
         def NodeGraph "VertCF" ( customData = {{ bool isCustomFunction = 1 }} )
         {{
-            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uSwimFlow", "outputs:outOffset"]
+            reorder properties = ["inputs:sourceFile", "inputs:functionName", "inputs:posO", "inputs:camW", "inputs:vcol", "inputs:uv0", "inputs:uv1", "inputs:uv2", "inputs:uTime", "inputs:rootPos", "inputs:rootRot", "inputs:uSwimFlow", "inputs:uEyeCenter", "outputs:outOffset"]
             asset inputs:sourceFile = @../Assets/abyssal_fx_vert.glsl@
             string inputs:functionName = "fxVert"
             float3 inputs:posO.connect = </Root/AbyssalFx/PosO.outputs:out>
@@ -1997,6 +2183,7 @@ def Xform "Root"
             float4 inputs:rootPos.connect = </Root/AbyssalFx.inputs:rootPos>
             float4 inputs:rootRot.connect = </Root/AbyssalFx.inputs:rootRot>
             float4 inputs:uSwimFlow.connect = </Root/AbyssalFx.inputs:uSwimFlow>
+            float4 inputs:uEyeCenter.connect = </Root/AbyssalFx.inputs:uEyeCenter>
             float3 outputs:outOffset
         }}
 
@@ -2140,14 +2327,52 @@ with open(os.path.join(SCENES, "AbyssalShaders.usda"), "w", encoding="utf-8") as
             lines.append(line)
     f.write("\n".join(lines) + "\n")
 
-sidecar_dir = os.path.join(tempfile.gettempdir(), "abyssal_shader_sidecar")
-os.makedirs(sidecar_dir, exist_ok=True)
+if "--source-only" in sys.argv:
+    sys.exit(0)
+
+# Package an existing project offline with the SDK's spatialbundle tool.
+# Give the compiler a fresh cache and anonymous paths for the embedded
+# MaterialX source references. This route never contacts a headset.
+if "--spatialbundle" in sys.argv:
+    binary = Path(sys.argv[sys.argv.index("--spatialbundle") + 1]).expanduser().resolve(strict=True)
+    if binary.name != "spatialbundle" or not binary.is_file():
+        raise SystemExit("Expected the Spatial Editor SDK spatialbundle executable")
+    with tempfile.TemporaryDirectory(prefix="abyssal_", dir="/tmp") as staging_dir:
+        work = Path(staging_dir)
+        sdk = binary.parent
+        exe = work / "MacOS" / binary.name
+        exe.parent.mkdir()
+        for tool in (binary.name, "matc"):
+            shutil.copy2(sdk / tool, exe.parent / tool)
+        shutil.copytree(sdk / "resources", exe.parent / "resources")
+        for name in ("Resources", "Frameworks"):
+            (work / name).symlink_to(sdk.parent / name, target_is_directory=True)
+        (exe.parent / "config").symlink_to(sdk / "config", target_is_directory=True)
+        project = work / "shader-project"
+        sources = project / "Sources"
+        shutil.copytree(Path(PROJ) / "Sources", sources)
+        shutil.copy2(Path(PROJ) / "AbyssalShaders.spatialproject", project)
+        artifact = work / "abyssal.bundle"
+        # Keep Scenes/ in the internal material names used by the app.
+        subprocess.run([
+            str(exe), "pack", "--project-dir", str(project), "--scene-dir", str(sources),
+            "--formats", "usda", "--recursive", "--compress-textures", "--force-build",
+            "--scene-files", str(sources / "Scenes" / "AbyssalShaders.usda"),
+            "--log-level", "error", "--output-bundle", str(artifact),
+        ], check=True)
+        if not artifact.is_file() or artifact.stat().st_size == 0:
+            raise SystemExit("No bundle produced")
+        shutil.copyfile(artifact, Path(APP_ASSETS) / artifact.name)
+    sys.exit(0)
+
+staging = tempfile.TemporaryDirectory(prefix="abyssal_shader_")
+sidecar_dir = staging.name
 out_bundle = os.path.join(APP_ASSETS, "abyssal.bundle")
 
 cmd = [
     "pico-cli", "editor", "pack",
     "--project", os.path.join(PROJ, "AbyssalShaders.spatialproject"),
-    "--output-path", out_bundle,
+    "--output-path", os.path.join(sidecar_dir, "abyssal.bundle"),
     "--sidecar-dir", sidecar_dir,
     "--bundle-name", "abyssal",
     "--format", "json",
@@ -2158,4 +2383,5 @@ print(res.stdout[-2500:] if len(res.stdout) > 2500 else res.stdout)
 if res.returncode != 0:
     print("STDERR:", res.stderr[-2000:], file=sys.stderr)
     sys.exit(res.returncode)
+shutil.copyfile(os.path.join(sidecar_dir, "abyssal.bundle"), out_bundle)
 print("Bundle built successfully:", out_bundle, os.path.getsize(out_bundle), "bytes")

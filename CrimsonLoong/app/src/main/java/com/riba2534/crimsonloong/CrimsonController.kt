@@ -20,9 +20,7 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.riba2534.crimsonloong.audio.ScoreAudio
 import com.riba2534.crimsonloong.core.CinemaHapticsEngine
-import com.riba2534.crimsonloong.core.ControllerEdgeLatch
 import com.riba2534.crimsonloong.core.ControllerHandSnapshot
-import com.riba2534.crimsonloong.core.DragonInputProcessor
 import com.riba2534.crimsonloong.core.DragonInteractionOverlay
 import com.riba2534.crimsonloong.core.DragonPearlState
 import com.riba2534.crimsonloong.core.DualControllerSnapshot
@@ -32,7 +30,7 @@ import com.riba2534.crimsonloong.core.HapticFrameOutput
 import com.riba2534.crimsonloong.core.LightningMiracleState
 import com.riba2534.crimsonloong.core.PanelBounds
 import com.riba2534.crimsonloong.core.PanelRayGuard
-import com.riba2534.crimsonloong.core.ProcessedControllerFrame
+import com.riba2534.crimsonloong.core.PlaybackControls
 import com.riba2534.crimsonloong.core.Quat
 import com.riba2534.crimsonloong.core.RoarMiracleState
 import com.riba2534.crimsonloong.core.StagePose
@@ -41,6 +39,8 @@ import com.riba2534.crimsonloong.core.TurnMode
 import com.riba2534.crimsonloong.core.Vec3
 import com.riba2534.crimsonloong.core.VrCameraRig
 import com.riba2534.crimsonloong.core.VrViewpoint
+import com.riba2534.crimsonloong.core.PearlTrial
+import com.riba2534.crimsonloong.core.UpdateWindow
 import com.riba2534.crimsonloong.core.WorldSpaceMapper
 import com.riba2534.crimsonloong.core.clamp
 import com.riba2534.crimsonloong.render.CrimsonWorldRefs
@@ -66,7 +66,9 @@ class CrimsonUiState {
     var leftControllerConnected by mutableStateOf(false)
     var rightControllerConnected by mutableStateOf(false)
     var pearlActive by mutableStateOf(false)
-    var fps by mutableFloatStateOf(90f)
+    var trialActive by mutableStateOf(false)
+    var trialText by mutableStateOf("")
+    var fps by mutableFloatStateOf(0f)
     var toast by mutableStateOf("")
 }
 
@@ -87,9 +89,10 @@ object CrimsonApp {
     val ui = CrimsonUiState()
     val cameraRig = VrCameraRig()
 
-    private val edgeLatch = ControllerEdgeLatch()
-    private val inputProcessor = DragonInputProcessor(turnMode = TurnMode.SNAP_30)
-    private val inputFrame = ProcessedControllerFrame()
+    private val controls = PlaybackControls { SystemClock.elapsedRealtime() }
+    private val edgeLatch = controls.edges
+    private val inputProcessor = controls.processor
+    private val inputFrame = controls.frame
     private val roarMiracle = RoarMiracleState()
     private val lightningMiracle = LightningMiracleState()
     private val pearlMiracle = DragonPearlState()
@@ -146,23 +149,28 @@ object CrimsonApp {
     private var lastSupportState: DataProvider.SupportState? = null
     private var lastProviderState: DataProvider.State? = null
     private var inputLogTimer = 0f
-    private var wasFocusedOrActive = true
 
     private var uiTimer = 0f
     private var toastTimer = 0f
-    private var smoothFps = 90f
-    private var metricsTimer = 0f
-    private var metricsFrames = 0
-    private var metricsSumDt = 0f
-    private var metricsMaxDt = 0f
+    private val updates = UpdateWindow()
+    private val trial = PearlTrial()
+    private var freeSpeed = 1f
+    private var freeView = VrViewpoint.VALLEY_PANORAMA
+    private var collapseTrialPanel = false
+    private var uiRoar = false
+    private var uiThunder = false
+    private var skipAdvance = false
+    @Volatile private var suspended = false
+    @Volatile private var pulseEpoch = 0
     private var firstFrameLogged = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // ------------------------------------------------------------------ Background Controller Callback
 
-    /** Called on PICO ControllerActionListener background thread (~90-120Hz). Lock-free & zero-block. */
+    /** Snapshot and button transitions are published together. */
     fun onControllerAction(action: ControllerActionData) {
+        if (lifecyclePaused || !stageFocused || suspended) return
         val nowMs = SystemClock.elapsedRealtime()
         val l = action.left
         val r = action.right
@@ -219,17 +227,45 @@ object CrimsonApp {
         pendingActions.add(action)
     }
 
-    fun togglePlay() = enqueueUiAction { doTogglePlay() }
+    private fun enqueuePlaybackAction(action: () -> Unit) = enqueueUiAction {
+        edgeLatch.discardPending()
+        action()
+    }
+
+    fun togglePlay() = enqueuePlaybackAction { doTogglePlay() }
     fun setSpeed(speed: Float) = enqueueUiAction { doSetSpeed(speed) }
     fun toggleMute() = enqueueUiAction { doToggleMute() }
     fun setPanelVisible(visible: Boolean) = enqueueUiAction { doSetPanelVisible(visible) }
     fun togglePanel() = enqueueUiAction { doSetPanelVisible(!panelVisible) }
     fun selectViewpoint(vp: VrViewpoint, snap: Boolean = false) = enqueueUiAction { doSelectViewpoint(vp, snap) }
     fun cycleViewpoint() = enqueueUiAction { doSelectViewpoint(cameraRig.viewpoint.next(), snap = false) }
-    fun jumpChapter(ch: StoryChapter) = enqueueUiAction { doJumpChapter(ch) }
-    fun nextChapter() = enqueueUiAction { doJumpChapter(StoryChapter.activeAt(filmTimeSec).next()) }
-    fun triggerDragonRoar() = enqueueUiAction { doTriggerDragonRoar(power = 1.05f, fromController = false) }
-    fun triggerThunder() = enqueueUiAction { doTriggerThunder(leftAimWorldDir = null, fromController = false) }
+    fun jumpChapter(ch: StoryChapter) = enqueuePlaybackAction { doJumpChapter(ch) }
+    fun nextChapter() = enqueuePlaybackAction { doJumpChapter(StoryChapter.activeAt(filmTimeSec).next()) }
+    fun triggerDragonRoar() = enqueueUiAction { uiRoar = !trial.active }
+    fun triggerThunder() = enqueueUiAction { uiThunder = !trial.active }
+    fun startTrial() = enqueuePlaybackAction {
+        if (!trial.active) {
+            freeSpeed = playbackSpeed
+            freeView = cameraRig.viewpoint
+        }
+        collapseTrialPanel = true
+        filmTimeSec = PearlTrial.START
+        resetEffects()
+        trial.start()
+        playing = true
+        playbackSpeed = 1f
+        doSelectViewpoint(VrViewpoint.DUEL_ARENA, snap = true)
+        cameraRig.recenter()
+        mainHandler.post { ui.playing = true; ui.trialActive = true; ui.playbackSpeed = 1f }
+        audio?.seekTo(filmTimeSec)
+        audio?.playGong(stereoPan = 0f, rate = 1f, gain = 0.62f)
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Trial start t=$filmTimeSec best=${trial.best}")
+    }
+    fun exitTrial() = enqueuePlaybackAction {
+        endTrial()
+        playing = true
+        mainHandler.post { ui.playing = true }
+    }
     fun recenter() = enqueueUiAction { doRecenter(showFeedbackToast = true) }
     fun toggleTurnMode() = enqueueUiAction { doToggleTurnMode() }
     fun toggleHaptics() = enqueueUiAction { doToggleHaptics() }
@@ -241,31 +277,37 @@ object CrimsonApp {
 
     fun onStageFocusChanged(focused: Boolean) {
         stageFocused = focused
-        Log.i(TAG_INPUT, "Stage focus changed: focused=$focused")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Stage focus changed: focused=$focused")
         if (!focused) {
             controlPanelHovering = false
             miniPanelHovering = false
-            edgeLatch.consumeLatchedBits()
-        }
+            suspendInput()
+        } else if (!lifecyclePaused) audio?.resumeAll()
+    }
+
+    private fun suspendInput() {
+        suspended = true
+        pendingActions.clear()
+        edgeLatch.reset()
+        audio?.pauseAll()
     }
 
     fun onLifecyclePause() {
         lifecyclePaused = true
         controlPanelHovering = false
         miniPanelHovering = false
-        audio?.pauseAll()
-        edgeLatch.consumeLatchedBits()
-        Log.i(TAG_INPUT, "Lifecycle ON_PAUSE: audio paused & input latch cleared")
+        suspendInput()
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Lifecycle ON_PAUSE: audio paused & input latch cleared")
     }
 
     fun onLifecycleResume() {
         lifecyclePaused = false
-        audio?.resumeAll()
+        if (stageFocused) audio?.resumeAll()
         // Re-anchor smoothly if we hadn't locked yet, without wiping exploration or spamming toast during boot
         if (!anchored && world != null) {
             anchorWait = 0f
         }
-        Log.i(TAG_INPUT, "Lifecycle ON_RESUME: ready=${world != null} anchored=$anchored")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Lifecycle ON_RESUME: ready=${world != null} anchored=$anchored")
     }
 
     fun showToast(msg: String) {
@@ -275,19 +317,52 @@ object CrimsonApp {
 
     // ------------------------------------------------------------------ ECS-Thread Action Implementations
 
+    private fun resetEffects() {
+        pulseEpoch++
+        skipAdvance = true
+        uiRoar = false
+        uiThunder = false
+        trial.clearHands()
+        controls.resetEffects()
+        pearlMiracle.reset()
+        roarMiracle.reset()
+        lightningMiracle.reset()
+        cameraRig.haltFlight()
+        hapticsEngine.onSeekOrChapterJump(filmTimeSec)
+    }
+
+    private fun endTrial() {
+        if (BuildConfig.DEBUG && trial.active) Log.i(TAG_INPUT, "Trial exit score=${trial.points} ending=${trial.ending}")
+        if (trial.active) {
+            playbackSpeed = freeSpeed
+            cameraRig.selectViewpoint(freeView, snap = false)
+            mainHandler.post { ui.playbackSpeed = freeSpeed; ui.viewpoint = freeView }
+        }
+        collapseTrialPanel = false
+        trial.reset()
+        resetEffects()
+        mainHandler.post { ui.trialActive = false; ui.trialText = "" }
+    }
+
     private fun doTogglePlay() {
+        if (trial.exitOnPlayToggle(filmTimeSec, playing)) endTrial()
+        if (trial.active) {
+            resetEffects()
+            collapseTrialPanel = !playing
+        }
         playing = !playing
         mainHandler.post { ui.playing = playing }
-        audio?.sync(filmTimeSec, playing && !lifecyclePaused, playbackSpeed)
+        audio?.sync(filmTimeSec, world != null && playing && !lifecyclePaused && stageFocused, playbackSpeed)
         hapticsEngine.queueButtonTick(isLeft = false)
         showToast(if (playing) "继续播放" else "已暂停 · 仍可御风飞掠与托珠逗龙")
-        Log.i(TAG_INPUT, "Action togglePlay playing=$playing t=${"%.2f".format(filmTimeSec)}")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action togglePlay playing=$playing t=${"%.2f".format(filmTimeSec)}")
     }
 
     private fun doSetSpeed(speed: Float) {
+        if (trial.active) return
         playbackSpeed = speed.coerceIn(0.25f, 1.5f)
         mainHandler.post { ui.playbackSpeed = playbackSpeed }
-        audio?.sync(filmTimeSec, playing && !lifecyclePaused, playbackSpeed)
+        audio?.sync(filmTimeSec, world != null && playing && !lifecyclePaused && stageFocused, playbackSpeed)
         hapticsEngine.queueButtonTick(isLeft = false)
         showToast("播放倍速 ${"%.2f".format(playbackSpeed)}x")
     }
@@ -296,7 +371,7 @@ object CrimsonApp {
         muted = !muted
         mainHandler.post { ui.muted = muted }
         audio?.setMuted(muted)
-        audio?.sync(filmTimeSec, playing && !lifecyclePaused, playbackSpeed)
+        audio?.sync(filmTimeSec, world != null && playing && !lifecyclePaused && stageFocused, playbackSpeed)
         hapticsEngine.queueButtonTick(isLeft = true)
         showToast(if (muted) "已静音" else "声景已开启")
     }
@@ -307,7 +382,7 @@ object CrimsonApp {
         if (visible) miniPanelHovering = false else controlPanelHovering = false
         mainHandler.post { ui.panelVisible = visible }
         hapticsEngine.queueButtonTick(isLeft = true)
-        Log.i(TAG_INPUT, "Action panelVisible=$visible")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action panelVisible=$visible")
     }
 
     private fun doSelectViewpoint(vp: VrViewpoint, snap: Boolean) {
@@ -315,22 +390,22 @@ object CrimsonApp {
         mainHandler.post { ui.viewpoint = vp }
         hapticsEngine.queueButtonTick(isLeft = false)
         showToast("${vp.label} · ${vp.description}")
-        Log.i(TAG_INPUT, "Action selectViewpoint=${vp.id} t=${"%.2f".format(filmTimeSec)}")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action selectViewpoint=${vp.id} t=${"%.2f".format(filmTimeSec)}")
     }
 
     private fun doJumpChapter(ch: StoryChapter) {
         filmTimeSec = ch.startTimeSec
-        hapticsEngine.onSeekOrChapterJump(filmTimeSec)
+        endTrial()
         mainHandler.post {
             ui.filmTime = filmTimeSec
             ui.chapter = ch
         }
         audio?.seekTo(filmTimeSec)
-        audio?.sync(filmTimeSec, playing && !lifecyclePaused, playbackSpeed)
+        audio?.sync(filmTimeSec, world != null && playing && !lifecyclePaused && stageFocused, playbackSpeed)
         audio?.playGong(stereoPan = 0f, rate = 1.05f, gain = 0.55f)
         hapticsEngine.queueButtonTick(isLeft = true)
         showToast("${ch.label} · ${ch.subtitle}")
-        Log.i(TAG_INPUT, "Action jumpChapter=${ch.id} t=${"%.2f".format(filmTimeSec)}")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action jumpChapter=${ch.id} t=${"%.2f".format(filmTimeSec)}")
     }
 
     private fun doTriggerDragonRoar(power: Float, fromController: Boolean) {
@@ -351,13 +426,13 @@ object CrimsonApp {
             pearlMiracle.triggerResonanceBurst()
             audio?.playGong(stereoPan = redPan, rate = 1.18f, gain = 0.65f)
             hapticsEngine.queuePearlResonance(strong = true)
-            showToast("珠焰共鸣 · 赤龍烈焰冲霄！")
+            showToast("珠焰共鸣 · 赤龍烈焰冲霄")
         } else if (power >= 1.12f) {
-            showToast("蓄力龙啸 · 炽焰焚云！")
+            showToast("蓄力龙啸 · 炽焰焚云")
         } else {
-            showToast("赤龍震啸 · 炽焰腾空！")
+            showToast("赤龍震啸 · 炽焰腾空")
         }
-        Log.i(
+        if (BuildConfig.DEBUG) Log.i(
             TAG_INPUT,
             "Miracle roar power=${"%.2f".format(power)} pearlRes=$pearlResonance src=${if (fromController) "R_TRIG" else "UI"} t=${"%.2f".format(filmTimeSec)}",
         )
@@ -377,8 +452,8 @@ object CrimsonApp {
         val pan = WorldSpaceMapper.computeStereoPan(lightningMiracle.flashOrigin, lastViewerWorldPos, cameraRig.lastViewerRight)
         audio?.playThunder(isDualResonance = lightningMiracle.isDualResonance, stereoPan = pan)
         hapticsEngine.queueThunderStrike(isDualResonance = lightningMiracle.isDualResonance)
-        showToast(if (lightningMiracle.isDualResonance) "霜雷共鸣 · 冰火威压！" else "云巅引雷 · 破空霹雳！")
-        Log.i(
+        showToast(if (lightningMiracle.isDualResonance) "霜雷共鸣 · 冰火威压" else "云巅引雷 · 破空霹雳")
+        if (BuildConfig.DEBUG) Log.i(
             TAG_INPUT,
             "Miracle thunder dual=${lightningMiracle.isDualResonance} src=${if (fromController) "L_TRIG" else "UI"} t=${"%.2f".format(filmTimeSec)}",
         )
@@ -391,7 +466,7 @@ object CrimsonApp {
         cameraRig.recenter()
         hapticsEngine.queueButtonTick(isLeft = false)
         if (showFeedbackToast) showToast("已重新居中视角")
-        Log.i(TAG_INPUT, "Action recenter toast=$showFeedbackToast")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action recenter toast=$showFeedbackToast")
     }
 
     private fun doToggleTurnMode() {
@@ -400,7 +475,7 @@ object CrimsonApp {
         mainHandler.post { ui.turnMode = mode }
         hapticsEngine.queueButtonTick(isLeft = false)
         showToast("转向模式：${mode.label}")
-        Log.i(TAG_INPUT, "Action turnMode=${mode.id}")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action turnMode=${mode.id}")
     }
 
     private fun doToggleHaptics() {
@@ -409,18 +484,43 @@ object CrimsonApp {
         mainHandler.post { ui.hapticsEnabled = on }
         if (on) hapticsEngine.queueButtonTick(isLeft = false)
         showToast(if (on) "触觉震动已开启" else "触觉震动已关闭")
-        Log.i(TAG_INPUT, "Action hapticsEnabled=$on")
+        if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Action hapticsEnabled=$on")
     }
 
     // ------------------------------------------------------------------ Frame Update Loop
 
     private var lastViewerWorldPos = Vec3(-5.8f, 12.2f, 83.5f)
-    private var lastFinalWorldQ = Quat.IDENTITY
 
-    fun tick(rawDt: Float) {
-        val dt = if (rawDt.isFinite()) rawDt.coerceIn(0f, 0.05f) else 0.016f
-        wallTimeSec += dt
-        val nowMs = SystemClock.elapsedRealtime()
+    fun tick() {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val nowMs = nowNs / 1_000_000L
+        if (suspended || !stageFocused || lifecyclePaused) {
+            suspended = false
+            updates.reset()
+            resetEffects()
+            if (trial.active) {
+                playing = false
+                if (!panelVisible) doSetPanelVisible(true)
+                mainHandler.post { ui.playing = false }
+            }
+            if (!stageFocused || lifecyclePaused) return
+        }
+        val elapsed = when {
+            world == null -> 0f
+            // The outer guard omits the callback. Kotlin can still emit a synthetic
+            // lambda method, so guard the log body in that method as well.
+            BuildConfig.DEBUG -> updates.tick(nowNs) {
+                if (BuildConfig.DEBUG) {
+                    val t = filmTimeSec
+                    Log.i("CrimsonFrames", "prevT=$t vp=${cameraRig.viewpoint.id} playing=$playing panel=$panelVisible " +
+                        "speed=$playbackSpeed updatesHz=${updates.fps} samples=${world?.redTrack?.fullSamples}/${world?.whiteTrack?.fullSamples} " +
+                        "skins=${world?.redDragon?.skinUploads}/${world?.whiteDragon?.skinUploads} $it")
+                }
+            }
+            else -> updates.tick(nowNs)
+        }
+        val dt = elapsed.coerceAtMost(0.05f)
+        wallTimeSec += elapsed
 
         // 0) Drain all Compose UI & system actions safely on ECS thread
         while (true) {
@@ -445,21 +545,15 @@ object CrimsonApp {
         val ctrlData = controllers?.latestData
         val leftPoseStage = ctrlData?.left?.toStagePoseOrNull()
         val rightPoseStage = ctrlData?.right?.toStagePoseOrNull()
+        val headTracked = liveHmdPose?.isTrackedPose() == true
+        val leftTracked = headTracked && leftPoseStage != null
+        val rightTracked = headTracked && rightPoseStage != null
+        val posesTracked = leftTracked && rightTracked
         updateControllerTelemetry(nowMs, leftPoseStage, rightPoseStage)
 
         // 2) Process dual-controller inputs when Stage is focused & active
         val activeForInput = stageFocused && !lifecyclePaused
-        if (!activeForInput) {
-            if (wasFocusedOrActive) {
-                wasFocusedOrActive = false
-                inputProcessor.resetTransientState()
-                edgeLatch.consumeLatchedBits()
-            }
-            inputFrame.reset()
-        } else {
-            wasFocusedOrActive = true
-            val snapshot = edgeLatch.latest()
-            val latchedBits = edgeLatch.consumeLatchedBits()
+        if (activeForInput) {
             val composeHover = (panelVisible && controlPanelHovering) || (!panelVisible && miniPanelHovering)
             val uiGraceActive = nowMs < uiClickSuppressUntilMs || composeHover
             val leftUiBlocked = uiGraceActive ||
@@ -467,14 +561,13 @@ object CrimsonApp {
             val rightUiBlocked = uiGraceActive ||
                 PanelRayGuard.isRayTargetingAnyUi(rightPoseStage, controlPanelBounds, miniPanelBounds)
 
-            inputProcessor.process(
-                snapshot = snapshot,
-                latchedBits = latchedBits,
-                nowMs = nowMs,
+            controls.read(
                 dt = dt,
                 leftUiBlocked = leftUiBlocked,
                 rightUiBlocked = rightUiBlocked,
-                out = inputFrame,
+                trackingLost = trial.active && !trial.finished && !posesTracked,
+                rightTurnTracked = rightTracked,
+                leftTracked = leftTracked,
             )
 
             // Dispatch discrete button edges
@@ -501,51 +594,54 @@ object CrimsonApp {
                 dt = dt,
             )
 
-            // Dispatch Right Trigger roar & Left Trigger thunder
-            if (inputFrame.roarFiredPower > 0f) {
-                doTriggerDragonRoar(power = inputFrame.roarFiredPower, fromController = true)
-            }
-            if (inputFrame.thunderFired) {
-                val leftAimWorld = leftPoseStage?.let {
-                    WorldSpaceMapper.stageDirToWorld(WorldSpaceMapper.aimDirectionStage(it.rotation), lastFinalWorldQ)
-                }
-                doTriggerThunder(leftAimWorldDir = leftAimWorld, fromController = true)
-            }
+        } else inputFrame.reset()
+        val tracked = posesTracked && !inputFrame.timedOut
+        if (collapseTrialPanel && playing && tracked && !skipAdvance) {
+            collapseTrialPanel = false
+            doSetPanelVisible(false)
+        }
+        if (trial.active && !trial.finished && playing && !tracked && !skipAdvance) {
+            if (!panelVisible) doSetPanelVisible(true)
+            playing = false
+            resetEffects()
+            mainHandler.post { ui.playing = false }
+            if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Trial paused for tracking t=$filmTimeSec")
         }
 
-        // 3) Advance 90-second story clock & miracles
-        if (playing && !lifecyclePaused) {
+        // Use true callback time for playback. Restrict only flight and input integration steps.
+        if (playing && activeForInput && !skipAdvance) {
             val prevT = filmTimeSec
-            filmTimeSec = (filmTimeSec + dt * playbackSpeed) % FilmBeats.DUR
+            val next = filmTimeSec + elapsed * playbackSpeed
+            filmTimeSec = if (trial.active) minOf(next, PearlTrial.STOP) else next % FilmBeats.DUR
+            if (trial.active && filmTimeSec >= PearlTrial.STOP) {
+                if (!panelVisible) doSetPanelVisible(true)
+                playing = false
+                resetEffects()
+                mainHandler.post { ui.playing = false }
+            }
             if (prevT < FilmBeats.GONG && filmTimeSec >= FilmBeats.GONG) {
                 audio?.playGong(stereoPan = 0f, rate = 0.96f, gain = 0.78f)
             }
         }
-        roarMiracle.update(dt, inputFrame.roarChargeLevel)
+        skipAdvance = false
+        val canCast = activeForInput && (!trial.active || playing && tracked && !trial.finished)
+        roarMiracle.update(dt, if (canCast) inputFrame.roarChargeLevel else 0f)
         lightningMiracle.update(dt)
 
         // 4) Evaluate baseline poses, update VR camera rig (single source of truth), and solve 6DoF Dragon Pearl
-        val atm = FilmTimeline.evaluate(filmTimeSec)
         val redBasePose = w.redTrack.sample(filmTimeSec)
         val whiteBasePose = w.whiteTrack.sample(filmTimeSec)
 
         cameraRig.setRoomAnchor(anchor, anchorYaw)
         val stageTf = cameraRig.update(filmTimeSec, dt, redBasePose, whiteBasePose, w.anchors, liveHmdPose)
+        w.grove.update(stageTf.viewerWorldPos)
         lastViewerWorldPos = stageTf.viewerWorldPos
-        lastFinalWorldQ = stageTf.worldQuat
 
-        w.worldRoot.transform().apply {
-            setPosition(stageTf.worldPos.sdk())
-            setQuaternion(stageTf.worldQuat.sdk())
-        }
-        w.skyRoot.transform().apply {
-            setPosition(stageTf.skyPos.sdk())
-            setQuaternion(stageTf.skyQuat.sdk())
-        }
+        w.place(stageTf)
 
         pearlMiracle.update(
             dt = dt,
-            isHeld = activeForInput && inputFrame.pearlHeld,
+            isHeld = canCast && inputFrame.pearlHeld,
             rightPoseStage = rightPoseStage,
             hmdPoseStage = liveHmdPose,
             worldPosRoot = stageTf.worldPos,
@@ -556,8 +652,31 @@ object CrimsonApp {
             redPose = redBasePose,
         )
 
+        // Resolve both spells against this frame's eye, aim, grip and cached base transforms.
+        val fire = if (canCast) inputFrame.roarFiredPower else 0f
+        val thunder = canCast && inputFrame.thunderFired
+        if (canCast && (fire > 0f || uiRoar)) {
+            doTriggerDragonRoar(if (uiRoar) 1.05f else fire, fromController = !uiRoar)
+        }
+        if (canCast && (thunder || uiThunder)) {
+            val leftAim = if (uiThunder) null else leftPoseStage?.let {
+                WorldSpaceMapper.stageDirToWorld(WorldSpaceMapper.aimDirectionStage(it.rotation), stageTf.worldQuat)
+            }
+            doTriggerThunder(leftAim, fromController = !uiThunder)
+        }
+        uiRoar = false
+        uiThunder = false
+        if (trial.active && playing && tracked && !trial.finished) {
+            val aim = (pearlMiracle.worldPos - stageTf.viewerWorldPos).normalized().dot(stageTf.viewerWorldRight)
+            if (trial.update(filmTimeSec, pearlMiracle.held, inputFrame.roarChargeLevel, fire, thunder, aim)) {
+                hapticsEngine.queuePearlResonance(strong = trial.verdict == PearlTrial.Verdict.IN_SYNC)
+                audio?.playGong(stereoPan = trial.balance, rate = if (trial.verdict == PearlTrial.Verdict.MISS) .72f else 1.18f, gain = .65f)
+                if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Trial beat=${trial.round} t=$filmTimeSec ${trial.feedback} points=${trial.points} ending=${trial.ending}")
+            }
+        }
+        val atm = trial.atmosphere(FilmTimeline.evaluate(filmTimeSec))
         val redPan = WorldSpaceMapper.computeStereoPan(redBasePose.headPos, stageTf.viewerWorldPos, stageTf.viewerWorldRight)
-        if (pearlMiracle.rippleJustPulsed) {
+        if (pearlMiracle.rippleJustPulsed && fire <= 0f && !trial.active) {
             hapticsEngine.queuePearlResonance(strong = false)
             audio?.playGong(stereoPan = redPan, rate = 1.38f, gain = 0.42f)
         }
@@ -585,7 +704,8 @@ object CrimsonApp {
             time = filmTimeSec,
             interactiveBoost = maxOf(roarMiracle.redBurst, roarMiracle.charge),
             wallTime = wallTimeSec,
-            gazeActive = pearlMiracle.visible || pearlMiracle.gazeLockWeight > 0.01f,
+            gazeActive = pearlMiracle.gazeActive,
+            eye = stageTf.viewerWorldPos,
         )
         w.whiteDragon.update(
             pose = whitePose,
@@ -593,9 +713,11 @@ object CrimsonApp {
             interactiveBoost = roarMiracle.whiteBurst,
             wallTime = wallTimeSec,
             gazeActive = false,
+            eye = stageTf.viewerWorldPos,
         )
         w.vfx.update(
             time = filmTimeSec,
+            valley = cameraRig.viewpoint == VrViewpoint.VALLEY_PANORAMA,
             atm = atm,
             redPose = redPose,
             whitePose = whitePose,
@@ -605,10 +727,11 @@ object CrimsonApp {
             roarMiracle = roarMiracle,
             lightningMiracle = lightningMiracle,
             pearlMiracle = pearlMiracle,
+            trial = trial,
         )
 
         // 7) Sync 90s stereo score & dual-channel Cinema Haptics
-        audio?.sync(filmTimeSec, playing && !lifecyclePaused, playbackSpeed)
+        audio?.sync(filmTimeSec, world != null && playing && !lifecyclePaused && stageFocused, playbackSpeed)
         hapticsEngine.update(
             dt = dt,
             filmTimeSec = filmTimeSec,
@@ -623,11 +746,7 @@ object CrimsonApp {
         )
         if (activeForInput) dispatchHaptics(hapticOut)
 
-        // 8) Periodic UI state refresh (~8Hz, accurate unclamped FPS) & telemetry logs
-        val realDt = if (rawDt.isFinite()) rawDt.coerceIn(0.002f, 0.5f) else 0.016f
-        val instFps = (1f / realDt).coerceIn(1f, 120f)
-        smoothFps = smoothFps * 0.88f + instFps * 0.12f
-
+        // Publish controller, trial and callback diagnostics at the panel cadence.
         uiTimer += dt
         if (toastTimer > 0f) {
             toastTimer -= dt
@@ -637,7 +756,11 @@ object CrimsonApp {
             uiTimer = 0f
             val curT = filmTimeSec
             val curCh = StoryChapter.activeAt(curT)
-            val curFps = smoothFps
+            val curFps = updates.fps
+            val trialText = when {
+                trial.active && !trial.finished && !playing -> if (!tracked) "连接双手柄后按 A 继续" else "挑战暂停 · A 继续"
+                else -> trial.status(curT, pearlMiracle.held, inputFrame.roarChargeLevel)
+            }
             val curL = leftConnected
             val curR = rightConnected
             val curPearl = pearlMiracle.held
@@ -645,6 +768,7 @@ object CrimsonApp {
                 ui.filmTime = curT
                 if (ui.chapter != curCh) ui.chapter = curCh
                 ui.fps = curFps
+                ui.trialText = trialText
                 if (ui.leftControllerConnected != curL) ui.leftControllerConnected = curL
                 if (ui.rightControllerConnected != curR) ui.rightControllerConnected = curR
                 if (ui.pearlActive != curPearl) ui.pearlActive = curPearl
@@ -652,8 +776,8 @@ object CrimsonApp {
         }
 
         // Structured rate-limited CrimsonInput log (every 2s while controllers active)
-        inputLogTimer += dt
-        if (inputLogTimer >= 2.0f) {
+        if (BuildConfig.DEBUG) inputLogTimer += dt
+        if (BuildConfig.DEBUG && inputLogTimer >= 2.0f) {
             inputLogTimer = 0f
             val snap = edgeLatch.latest()
             if (snap != null && (nowMs - snap.timestampMs) <= 2500L) {
@@ -670,35 +794,14 @@ object CrimsonApp {
             }
         }
 
-        // 5s CrimsonMetrics performance summary
-        metricsFrames++
-        metricsSumDt += rawDt.coerceIn(0f, 0.25f)
-        if (rawDt > metricsMaxDt) metricsMaxDt = rawDt
-        metricsTimer += dt
-        if (!firstFrameLogged) {
+        if (BuildConfig.DEBUG && !firstFrameLogged) {
             firstFrameLogged = true
             Log.i(
                 TAG_METRICS,
-                "First 3D frame rendered! buildTimeMs=${w.buildTimeMs} viewpoint=${cameraRig.viewpoint.id} t=${"%.2f".format(filmTimeSec)}",
+                "First 3D update buildTimeMs=${w.buildTimeMs} viewpoint=${cameraRig.viewpoint.id} t=${"%.2f".format(filmTimeSec)}",
             )
-        }
-        if (metricsTimer >= 5.0f && metricsFrames > 0) {
-            val avgMs = (metricsSumDt / metricsFrames) * 1000f
-            val fps = if (avgMs > 0.1f) 1000f / avgMs else 0f
-            Log.i(
-                TAG_METRICS,
-                "fps=${"%.1f".format(fps)} avgMs=${"%.2f".format(avgMs)} maxMs=${"%.1f".format(metricsMaxDt * 1000f)} " +
-                    "t=${"%.1f".format(filmTimeSec)} vp=${cameraRig.viewpoint.id} ch=${StoryChapter.activeAt(filmTimeSec).id} " +
-                    "playing=$playing panel=$panelVisible L=$leftConnected R=$rightConnected",
-            )
-            metricsTimer = 0f
-            metricsFrames = 0
-            metricsSumDt = 0f
-            metricsMaxDt = 0f
         }
     }
-
-    // ------------------------------------------------------------------ Tracking & Panel Helpers
 
     private fun readLiveHmdPose(): StagePose? {
         val pose = hmd?.latestData?.hmdPose ?: return null
@@ -720,19 +823,22 @@ object CrimsonApp {
     private fun updateControllerTelemetry(nowMs: Long, leftPose: StagePose?, rightPose: StagePose?) {
         val prov = controllers
         val sup = prov?.supportState
-        val st = prov?.state
+        val st = if (BuildConfig.DEBUG) prov?.state else null
         val snap = edgeLatch.latest()
         val actionFresh = snap != null && (nowMs - snap.timestampMs) <= 1500L
 
         val newL = leftPose != null || (actionFresh && sup == DataProvider.SupportState.SUPPORTED)
         val newR = rightPose != null || (actionFresh && sup == DataProvider.SupportState.SUPPORTED)
 
-        if (sup != lastSupportState || st != lastProviderState || newL != leftConnected || newR != rightConnected) {
-            lastSupportState = sup
-            lastProviderState = st
+        if (newL != leftConnected || newR != rightConnected ||
+            (BuildConfig.DEBUG && (sup != lastSupportState || st != lastProviderState))) {
+            if (BuildConfig.DEBUG) {
+                lastSupportState = sup
+                lastProviderState = st
+            }
             leftConnected = newL
             rightConnected = newR
-            Log.i(TAG_INPUT, "Controller link state: state=$st support=$sup L=$newL R=$newR (poseL=${leftPose != null} poseR=${rightPose != null})")
+            if (BuildConfig.DEBUG) Log.i(TAG_INPUT, "Controller link state: state=$st support=$sup L=$newL R=$newR (poseL=${leftPose != null} poseR=${rightPose != null})")
         }
     }
 
@@ -747,11 +853,13 @@ object CrimsonApp {
                 anchorPitchSin = clamp(f.y, -0.25f, 0.35f)
                 anchored = true
                 panelsDirty = true
-                Log.i(
-                    TAG_METRICS,
-                    "Anchored HMD pos=(${"%.2f".format(anchor.x)},${"%.2f".format(anchor.y)},${"%.2f".format(anchor.z)}) " +
-                        "yaw=${"%.2f".format(anchorYaw)} pitchSin=${"%.2f".format(anchorPitchSin)}",
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.i(
+                        TAG_METRICS,
+                        "Anchored HMD pos=(${"%.2f".format(anchor.x)},${"%.2f".format(anchor.y)},${"%.2f".format(anchor.z)}) " +
+                            "yaw=${"%.2f".format(anchorYaw)} pitchSin=${"%.2f".format(anchorPitchSin)}",
+                    )
+                }
                 return
             }
         }
@@ -831,7 +939,9 @@ object CrimsonApp {
         val lPulse = out.left
         val rPulse = out.right
         if (lPulse == null && rPulse == null) return
+        val epoch = pulseEpoch
         mainHandler.post {
+            if (epoch != pulseEpoch || lifecyclePaused || !stageFocused || haptic == null) return@post
             if (lPulse != null) {
                 val type = HandControllerHapticType(lPulse.level, lPulse.frequencyHz, lPulse.durationMs).coerceToValidRange()
                 runCatching { h(type, HandController.Left) }
@@ -867,7 +977,11 @@ object CrimsonApp {
         miniPanelBounds = PanelBounds()
         anchored = false
         anchoredAfterReady = false
-        firstFrameLogged = false
+        if (BuildConfig.DEBUG) firstFrameLogged = false
+        updates.reset()
+        endTrial()
+        playing = true
+        playbackSpeed = 1f
         leftConnected = false
         rightConnected = false
         lastSupportState = null
@@ -887,6 +1001,8 @@ object CrimsonApp {
         wallTimeSec = 0f
         mainHandler.post {
             ui.ready = false
+            ui.playing = true
+            ui.playbackSpeed = 1f
             ui.leftControllerConnected = false
             ui.rightControllerConnected = false
             ui.pearlActive = false
@@ -899,6 +1015,6 @@ object CrimsonApp {
 /** ECS System driving Crimson Loong every rendered VR frame. */
 class CrimsonSystem : System() {
     override fun update(context: SceneUpdateContext) {
-        CrimsonApp.tick(context.deltaTime)
+        CrimsonApp.tick()
     }
 }

@@ -24,6 +24,12 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.riba2534.oilpaint3d.audio.AmbientAudio
 import com.riba2534.oilpaint3d.audio.SpatialAudioMath
+import com.riba2534.oilpaint3d.interaction.FireStudy
+import com.riba2534.oilpaint3d.interaction.StudyStep
+import com.riba2534.oilpaint3d.interaction.StudioAction
+import com.riba2534.oilpaint3d.oil.CabinSight
+import com.riba2534.oilpaint3d.oil.CanvasFrame
+import com.riba2534.oilpaint3d.render.StudyRenderer
 import com.riba2534.oilpaint3d.interaction.AudioCue
 import com.riba2534.oilpaint3d.interaction.DiagnosticTelemetry
 import com.riba2534.oilpaint3d.interaction.DualControllerSnapshot
@@ -33,6 +39,7 @@ import com.riba2534.oilpaint3d.interaction.HandSide
 import com.riba2534.oilpaint3d.interaction.HapticCommand
 import com.riba2534.oilpaint3d.interaction.InteractionCoordinator
 import com.riba2534.oilpaint3d.interaction.StagePanelPose
+import com.riba2534.oilpaint3d.interaction.StudioPanel
 import com.riba2534.oilpaint3d.interaction.TurnMode
 import com.riba2534.oilpaint3d.interaction.WandVisualMode
 import com.riba2534.oilpaint3d.oil.*
@@ -66,7 +73,7 @@ class StudioHudState {
     var loading by mutableStateOf(true)
     var loadingProgress by mutableFloatStateOf(0.02f)
     var loadingStage by mutableStateOf("Mixing paint · 正在研磨油画颜料")
-    var panelExpanded by mutableStateOf(true)
+    internal var panel by mutableStateOf(StudioPanel())
     var stepBackDistance by mutableFloatStateOf(WandererLocomotion.DEFAULT_STEP_BACK)
     var isFirstPerson by mutableStateOf(false)
     var activeViewpointId by mutableStateOf("ridge")
@@ -77,6 +84,11 @@ class StudioHudState {
     var rightConnected by mutableStateOf(false)
     var wandMode by mutableStateOf(WandVisualMode.IDLE)
     var activeBrushStrokes by mutableIntStateOf(0)
+    var studying by mutableStateOf(false)
+    var task by mutableStateOf(StudyStep.GOLD)
+    var goal by mutableStateOf("")
+    var progress by mutableStateOf("")
+    var message by mutableStateOf("")
     var toast by mutableStateOf("")
 }
 
@@ -251,7 +263,9 @@ object OilPaintApp {
     val hud = StudioHudState()
     private val actionInbox = ControllerActionInbox()
     private val coordinator = InteractionCoordinator(
-        telemetry = DiagnosticTelemetry { tag, msg -> Log.i(tag, msg) },
+        telemetry = if (BuildConfig.DEBUG) DiagnosticTelemetry { tag, msg ->
+            if (BuildConfig.DEBUG) Log.i(tag, msg)
+        } else null,
     )
 
     var controllers: ControllerTrackingProvider? = null
@@ -272,7 +286,8 @@ object OilPaintApp {
 
     @Volatile private var activeSceneId: SceneId = SceneId.AURORA
     @Volatile private var isLoadingMirror: Boolean = true
-    @Volatile private var panelExpandedMirror: Boolean = true
+    @Volatile private var panel = hud.panel
+    private val paused get() = panel.paused
     @Volatile private var lifecyclePaused: Boolean = false
     @Volatile private var containerFocused: Boolean = true
     @Volatile private var anyControllerConnectedMirror: Boolean = false
@@ -281,6 +296,7 @@ object OilPaintApp {
     @Volatile private var hasRealHmdPose: Boolean = false
     @Volatile private var latestHmdPos: Vec3 = Vec3(0f, 1.45f, 0f)
     @Volatile private var latestHmdRot: Quat = Quat.IDENTITY
+    @Volatile private var lastControllerPoseAt = 0L
     @Volatile private var latestCtrlPoses: Pair<HandPoseSnapshot, HandPoseSnapshot> =
         HandPoseSnapshot() to HandPoseSnapshot()
 
@@ -296,15 +312,33 @@ object OilPaintApp {
 
     private var simTime = 0f
     private var dynFrame = 0
+    private var rayEye: Vec3? = null
+    private var snowEye: Vec3? = null
+    private var appliedWorldPos: Vec3? = null
+    private var appliedWorldRot: Quat? = null
+    private var appliedAnchor: Vec3? = null
     private var hudSyncTimer = 0f
     private var toastTimer = 0f
+    private var studio: StudyRenderer? = null
+    private val study get() = coordinator.study
+    private var save: android.content.SharedPreferences? = null
+    private var saved = 0
+    private var previousTick = 0L
+    private var windowStart = 0L
+    private val intervals = if (BuildConfig.DEBUG) LongArray(450) else null
+    private val batchMicros = intervals?.let { LongArray(it.size) }
+    private val batchBytes = intervals?.let { LongArray(it.size) }
+    // One entry per actual ray rewrite. dynFrame ties each split to the next dtUs.
+    private val rayCosts = if (BuildConfig.DEBUG) LongArray(451 * 4) else null
+    private var rayCostCount = 0
+    private var previousBatchUs = 0L
+    private var previousBatchBytes = 0L
+    private var firstBatchFrame = 0
     private var fpsFrames = 0
-    private var fpsTimer = 0f
-    private var lastFps = 0f
     private var loadingShown: Boolean? = null
     private var controlShown: Boolean? = null
     private var reopenShown: Boolean? = null
-    private var switching = false
+    @Volatile private var switching = false
     private var activePanelPose = StagePanelPose()
     private var lastWandererLanternScale = 1f
     private var birdChirpTimer = 7.5f
@@ -316,12 +350,13 @@ object OilPaintApp {
     // --------------------------------------------------------- SDK Tracking Callbacks
 
     fun onControllerAction(action: ControllerActionData) {
-        if (isSimulationPaused || isLoadingMirror) return
+        if (isSimulationPaused || isLoadingMirror || paused) return
         actionInbox.offer(action, java.lang.System.nanoTime())
     }
 
     fun onControllerPoseData(data: ControllerTrackingData) {
         latestCtrlPoses = toHandPose(data.left) to toHandPose(data.right)
+        lastControllerPoseAt = java.lang.System.nanoTime()
     }
 
     fun onHmdData(data: HMDTrackingData) {
@@ -350,12 +385,19 @@ object OilPaintApp {
 
     // --------------------------------------------------------- Lifecycle & Scene Loading
 
-    suspend fun initialize(container: Entity) {
+    suspend fun initialize(container: Entity, context: android.content.Context) {
+        val started = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         scope.cancel()
         scope = newScope()
         sceneContainer = container
+        save = context.getSharedPreferences("studio", android.content.Context.MODE_PRIVATE)
+        coordinator.study = FireStudy.restore(save?.getString("gold", null))
+        saved = study.savedRevision
+        hud.studying = false
+        hud.panel = panel
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "restore step=${study.step} lines=${study.lines.size} caught=${study.caught}")
         setLoading(true, 0.02f, "Mixing paint · 研磨超清厚涂笔触")
-        val shared = sharedMaterials ?: SceneHost.createSharedMaterials { p, msg ->
+        val shared = sharedMaterials ?: SceneHost.createSharedMaterials(context.assets) { p, msg ->
             setLoading(true, p, msg)
         }.also { sharedMaterials = it }
 
@@ -363,20 +405,24 @@ object OilPaintApp {
         fxHost = fx
         container.addChild(fx.root)
 
+        if (BuildConfig.DEBUG) Log.i(TAG, "Shared materials and FX ${android.os.SystemClock.elapsedRealtime() - started} ms")
         val aurora = SceneHost.buildAurora(shared) { p, msg ->
             setLoading(true, 0.08f + p * 0.92f, msg)
         }
+        coordinator.canvas = aurora.terrain.easel
+        studio = StudyRenderer(fx.root, shared)
         auroraScene = aurora
         container.addChild(aurora.skyRoot)
         container.addChild(aurora.worldRoot)
 
         activateScene(SceneId.AURORA)
         setLoading(false, 1f, "")
-        Log.i(TAG, "Initial scene Aurora live! buildMs=${aurora.buildMs}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "Initial scene Aurora live! buildMs=${aurora.buildMs} initMs=${android.os.SystemClock.elapsedRealtime() - started}")
     }
 
     fun onLifecyclePause() {
         lifecyclePaused = true
+        invalidatePanelButtons()
         actionInbox.clear()
         audio?.pauseAll()
         pendingActions.add { coordinator.onPauseOrUnfocus() }
@@ -385,7 +431,7 @@ object OilPaintApp {
     fun onLifecycleResume() {
         lifecyclePaused = false
         ensureProvidersActive()
-        audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
+        if (containerFocused && !paused) audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
         // Warm-resume HMD height can be stale for ~800ms after OS recenter; settle gracefully for 1.1s
         pendingActions.add {
             recenterInternal(settleWarmResume = true)
@@ -395,12 +441,14 @@ object OilPaintApp {
     fun setContainerFocused(focused: Boolean) {
         containerFocused = focused
         if (!focused) {
+            invalidatePanelButtons()
             actionInbox.clear()
             audio?.pauseAll()
             pendingActions.add { coordinator.onPauseOrUnfocus() }
         } else if (!lifecyclePaused) {
             ensureProvidersActive()
-            audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
+            if (!paused) audio?.resumeAll(shouldPlayAmbient = !isLoadingMirror)
+            pendingActions.add { if (paused) hudYaw = currentLiveHmdYaw() }
         }
     }
 
@@ -432,11 +480,16 @@ object OilPaintApp {
         auroraScene = null
         autumnScene = null
         fxHost = null
+        save = null
+        panel = StudioPanel()
+        hud.panel = panel
+        studio = null
+        coordinator.canvas = null
+        if (BuildConfig.DEBUG) previousTick = 0L
         locomotion = null
 
         activeSceneId = SceneId.AURORA
         isLoadingMirror = true
-        panelExpandedMirror = true
         lifecyclePaused = false
         containerFocused = true
         anyControllerConnectedMirror = false
@@ -444,6 +497,7 @@ object OilPaintApp {
         latestHmdPos = Vec3(0f, 1.45f, 0f)
         latestHmdRot = Quat.IDENTITY
         latestCtrlPoses = HandPoseSnapshot() to HandPoseSnapshot()
+        lastControllerPoseAt = 0L
         anchored = false
         anchorWait = 0f
         warmResumeSettleSec = 0f
@@ -461,15 +515,111 @@ object OilPaintApp {
         controllers?.let { c ->
             if (c.state == DataProvider.State.STOPPED || c.state == DataProvider.State.CREATED) {
                 val res = c.start()
-                Log.i(DiagnosticTelemetry.TAG, "controllers.start()=$res state=${c.state} support=${c.supportState}")
+                if (BuildConfig.DEBUG) Log.i(DiagnosticTelemetry.TAG, "controllers.start()=$res state=${c.state} support=${c.supportState}")
             }
         }
         hmd?.let { h ->
             if (h.state == DataProvider.State.STOPPED || h.state == DataProvider.State.CREATED) {
                 val res = h.start()
-                Log.i(DiagnosticTelemetry.TAG, "hmd.start()=$res state=${h.state} support=${h.supportState}")
+                if (BuildConfig.DEBUG) Log.i(DiagnosticTelemetry.TAG, "hmd.start()=$res state=${h.state} support=${h.supportState}")
             }
         }
+    }
+
+    private fun setSeatedView(id: String) {
+        when (id) {
+            "window" -> locomotion?.sitByWindow()
+            "bay" -> locomotion?.sitByStream(.64f)
+            "piles" -> locomotion?.sitByStream(.46f)
+        }
+    }
+
+    private fun studyViews(scene: SceneId): List<Viewpoint> {
+        if (scene == SceneId.AUTUMN) return listOf(
+            Viewpoint("bay", "回水湾", 7.62f, -14.48f, -2.16f, 0f),
+            Viewpoint("piles", "桥桩分流", 9.81f, -12.72f, 1.16f, 0f),
+        )
+        val frame = coordinator.canvas ?: return emptyList()
+        val p = frame.center + frame.yaw.rotate(Vec3(.84f, 0f, .81f))
+        val window = frame.northWindow
+        return listOf(
+            Viewpoint("angle", "斜看油彩", p.x, p.z, CanvasFrame.YAW + .69f, 0f),
+            Viewpoint("window", "窗边看光", window.x, window.z + 1.25f, 0f, 0f),
+        )
+    }
+
+    private fun studyView(scene: SceneId, vps: List<Viewpoint>): Viewpoint {
+        if (scene == SceneId.AURORA) return vps.first { it.id == "easel" }
+        return studyViews(scene).first()
+    }
+
+    private fun enterStudyScene(target: SceneId) {
+        if (target == activeSceneId) selectViewpoint(studyView(target, currentViewpoints()), fromUi = false)
+        else requestScene(target, fromUi = false)
+    }
+
+    fun studioAction(action: StudioAction) {
+        pendingActions.add {
+            if (isLoadingMirror || switching) return@add
+            coordinator.panelGuard.onUiButtonClicked()
+            if (paused) return@add
+            when (action) {
+                StudioAction.ENTER -> {
+                    study.enter()
+                    enterStudyScene(if (study.step == StudyStep.FLOW || study.step == StudyStep.MISSED) SceneId.AUTUMN else SceneId.AURORA)
+                }
+                StudioAction.GOLD -> study.dip()
+                StudioAction.TRACE, StudioAction.REVERSE -> study.assist(action == StudioAction.REVERSE)
+                StudioAction.UNDO -> {
+                    study.undo()
+                    if (activeSceneId != SceneId.AURORA) enterStudyScene(SceneId.AURORA)
+                }
+                StudioAction.BRIDGE -> {
+                    if (study.step == StudyStep.SEAL) study.startWater()
+                    enterStudyScene(SceneId.AUTUMN)
+                }
+                StudioAction.LEFT -> study.direct(-1f)
+                StudioAction.RIGHT -> study.direct(1f)
+                StudioAction.RETRY -> study.startWater()
+                StudioAction.RETURN -> enterStudyScene(SceneId.AURORA)
+                StudioAction.AGAIN -> {
+                    study.again()
+                    enterStudyScene(SceneId.AURORA)
+                }
+                StudioAction.FREE -> {
+                    study.leave()
+                    coordinator.onRecenter()
+                    val vps = currentViewpoints()
+                    val id = coordinator.landmarks.activeViewpointId
+                    val nearest = if (activeSceneId == SceneId.AURORA) "easel" else "bridge"
+                    val matched = if (vps.any { it.id == id }) id else nearest
+                    coordinator.landmarks.syncTo(vps, matched)
+                    mainHandler.post { hud.activeViewpointId = matched }
+                }
+                StudioAction.WINDOW -> if (activeSceneId == SceneId.AURORA)
+                    selectViewpoint(studyViews(activeSceneId).last(), false)
+                StudioAction.ANGLE -> if (activeSceneId == SceneId.AURORA)
+                    selectViewpoint(studyViews(activeSceneId).first(), false)
+                StudioAction.PILES -> if (activeSceneId == SceneId.AUTUMN) {
+                    val views = studyViews(activeSceneId)
+                    selectViewpoint(if (coordinator.landmarks.activeViewpointId == "piles") views.first() else views.last(), false)
+                }
+            }
+            recordStudy()
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "action=$action step=${study.step} lines=${study.lines.size} active=${study.active} aim=${study.steer}")
+            hudSyncTimer = 0f
+        }
+    }
+
+    private fun recordStudy() {
+        if (study.savedRevision == saved) return
+        saved = study.savedRevision
+        save?.edit()?.putString("gold", study.encode())?.apply()
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "save step=${study.step} lines=${study.lines.size} caught=${study.caught} " +
+            "direction=${study.direction} pressure=${study.pressure} undo=${study.undos} attempts=${study.attempts}")
+        val won = study.step == StudyStep.COMPLETE
+        audio?.play(if (won) "scene_chime" else "aurora_shimmer", .56f, .92f + study.pressure * .26f)
+        if (won) dispatchHaptic(HapticCommand(HandSide.RIGHT, 94, 205, 80))
     }
 
     fun requestScene(target: SceneId, fromUi: Boolean = true) {
@@ -477,15 +627,19 @@ object OilPaintApp {
             pendingActions.add { coordinator.panelGuard.onUiButtonClicked() }
             audio?.play("ui_click", 0.55f)
         }
-        if (switching || (activeSceneId == target && !isLoadingMirror)) return
+        if (paused || switching || (activeSceneId == target && !isLoadingMirror)) return
         val container = sceneContainer ?: return
         val shared = sharedMaterials ?: return
 
+        val requested = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         val alreadyBuilt = (target == SceneId.AURORA && auroraScene != null) ||
             (target == SceneId.AUTUMN && autumnScene != null)
         if (alreadyBuilt) {
+            switching = true
             pendingActions.add {
                 activateScene(target)
+                switching = false
+                if (BuildConfig.DEBUG) Log.i(TAG, "scene=$target cached=true switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
                 audio?.play("scene_chime", 0.7f)
                 flash("已切换至 ${target.titleEn} · ${target.titleZh}")
             }
@@ -500,10 +654,12 @@ object OilPaintApp {
                     val built = SceneHost.buildAutumn(shared) { p, msg ->
                         setLoading(true, p, msg)
                     }
+                    built.skyRoot.enabled = false
+                    built.worldRoot.enabled = false
                     autumnScene = built
                     container.addChild(built.skyRoot)
                     container.addChild(built.worldRoot)
-                    Log.i(TAG, "Autumn wood built and cached in ${built.buildMs} ms")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Autumn wood built and cached in ${built.buildMs} ms")
                 } else {
                     val built = SceneHost.buildAurora(shared) { p, msg ->
                         setLoading(true, p, msg)
@@ -514,6 +670,8 @@ object OilPaintApp {
                 }
                 pendingActions.add {
                     activateScene(target)
+                    switching = false
+                    if (BuildConfig.DEBUG) Log.i(TAG, "scene=$target cached=false switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
                     setLoading(false, 1f, "")
                     audio?.play("scene_chime", 0.7f)
                     flash("已进入 ${target.titleEn} · ${target.titleZh}")
@@ -521,10 +679,10 @@ object OilPaintApp {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed switching to $target", e)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Failed switching to $target", e)
+                else Log.e(TAG, "Scene switch failed")
                 setLoading(false, 1f, "")
                 flash("场景切换失败: ${e.message}")
-            } finally {
                 switching = false
             }
         }
@@ -532,6 +690,9 @@ object OilPaintApp {
 
     private fun activateScene(scene: SceneId) {
         activeSceneId = scene
+        rayEye = null
+        snowEye = null
+        appliedWorldPos = null
         actionInbox.clear()
         coordinator.onSceneChanged()
         fxHost?.hideAll()
@@ -561,8 +722,10 @@ object OilPaintApp {
             vps = u.terrain.viewpoints
         }
 
-        val vp0 = vps.first()
-        coordinator.landmarks.syncTo(vps, vp0.id)
+        if (BuildConfig.DEBUG) previousTick = 0L
+        val vp0 = if (study.active) studyView(scene, vps) else vps.first()
+        coordinator.landmarks.syncTo(currentViewpoints(), vp0.id)
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "activate=$scene landmark=${vp0.id} lines=${study.lines.size}")
         val loco = locomotion
         if (loco == null) {
             locomotion = WandererLocomotion(terrain, Vec3(vp0.x, terrain.heightAt(vp0.x, vp0.z), vp0.z), vp0.yaw, vp0.stepBack)
@@ -570,6 +733,7 @@ object OilPaintApp {
             loco.setTerrain(terrain, Vec3(vp0.x, terrain.heightAt(vp0.x, vp0.z), vp0.z), vp0.yaw, vp0.stepBack)
         }
 
+        setSeatedView(vp0.id)
         mainHandler.post {
             hud.activeScene = scene
             hud.viewpoints = vps
@@ -595,8 +759,11 @@ object OilPaintApp {
             if (fromUi) coordinator.panelGuard.onUiButtonClicked()
             val vps = currentViewpoints()
             coordinator.landmarks.syncTo(vps, vp.id)
+            if (BuildConfig.DEBUG) previousTick = 0L
             locomotion?.teleport(vp.x, vp.z, vp.yaw, vp.stepBack)
+            setSeatedView(vp.id)
             coordinator.onRecenter()
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "landmark=${vp.id}")
             mainHandler.post {
                 hud.activeViewpointId = vp.id
                 hud.stepBackDistance = vp.stepBack
@@ -656,25 +823,45 @@ object OilPaintApp {
         }
     }
 
-    fun togglePanel(fromUi: Boolean = true) {
-        audio?.play("ui_click", 0.5f)
-        pendingActions.add {
-            if (fromUi) coordinator.panelGuard.onUiButtonClicked()
-            executeTogglePanel()
-        }
+    // Focus callbacks can race the ECS queue. Invalidate the captured buttons
+    // immediately, even if the next tick comes only after focus has returned.
+    @Synchronized private fun invalidatePanelButtons() {
+        panel = panel.interrupted()
+        mainHandler.post { hud.panel = panel }
     }
 
-    private fun executeTogglePanel() {
-        val next = !panelExpandedMirror
-        panelExpandedMirror = next
-        if (next) {
-            // Re-place HUD comfortably in front of the user's CURRENT gaze heading (never behind their back!)
+    internal fun pressPause(shown: StudioPanel) {
+        if (!isSimulationPaused) pendingActions.add { updatePanel { it.pressPause(shown) } }
+    }
+
+    internal fun setPanelExpanded(shown: StudioPanel, expand: Boolean) {
+        if (!isSimulationPaused) pendingActions.add { updatePanel { it.setExpanded(shown, expand) } }
+    }
+
+    @Synchronized private fun updatePanel(change: (StudioPanel) -> StudioPanel) {
+        if (isSimulationPaused || isLoadingMirror || switching) return
+        val old = panel
+        val next = change(old)
+        if (next === old) return
+        panel = next
+        if (next.paused != old.paused) {
+            actionInbox.clear()
+            coordinator.onPauseOrUnfocus()
+            if (next.paused) audio?.pauseAll() else audio?.resumeAll(true)
+            if (BuildConfig.DEBUG) previousTick = 0L
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "paused=${next.paused}")
+        } else {
+            audio?.play("ui_click", 0.5f)
+        }
+        coordinator.panelGuard.onUiButtonClicked()
+        if (BuildConfig.DEBUG && next.expanded != old.expanded) Log.i("OilQuest", "panel=${next.expanded}")
+        if (next.expanded) {
             hudYaw = currentLiveHmdYaw()
         } else {
             coordinator.panelGuard.onComposePointerHover(HandSide.LEFT, false)
             coordinator.panelGuard.onComposePointerHover(HandSide.RIGHT, false)
         }
-        mainHandler.post { hud.panelExpanded = next }
+        mainHandler.post { hud.panel = panel }
     }
 
     private fun executeCycleLandmark() {
@@ -682,6 +869,7 @@ object OilPaintApp {
         val picked = coordinator.landmarks.cycleNext(vps) ?: return
         val (idx, vp) = picked
         locomotion?.teleport(vp.x, vp.z, vp.yaw, vp.stepBack)
+        setSeatedView(vp.id)
         coordinator.onRecenter()
         mainHandler.post {
             hud.activeViewpointId = vp.id
@@ -696,6 +884,7 @@ object OilPaintApp {
         val vps = currentViewpoints()
         val vp = coordinator.landmarks.targetForReset(vps, loco.feetPos) ?: return
         loco.teleport(vp.x, vp.z, vp.yaw, vp.stepBack)
+        setSeatedView(vp.id)
         recenterInternal(settleWarmResume = false)
         mainHandler.post {
             hud.activeViewpointId = vp.id
@@ -712,9 +901,14 @@ object OilPaintApp {
         coordinator.onRecenter()
     }
 
-    private fun currentViewpoints(): List<Viewpoint> =
-        if (activeSceneId == SceneId.AURORA) auroraScene?.terrain?.viewpoints.orEmpty()
-        else autumnScene?.terrain?.viewpoints.orEmpty()
+    private fun currentViewpoints(): List<Viewpoint> {
+        val ordinary = if (activeSceneId == SceneId.AURORA) auroraScene?.terrain?.viewpoints.orEmpty()
+            else autumnScene?.terrain?.viewpoints.orEmpty()
+        if (!study.active) return ordinary
+        val details = studyViews(activeSceneId)
+        return if (activeSceneId == SceneId.AURORA) ordinary.filter { it.id == "easel" } + details
+            else details + ordinary.filter { it.id == "bridge" }
+    }
 
     private fun setLoading(on: Boolean, progress: Float, stage: String) {
         isLoadingMirror = on
@@ -743,14 +937,33 @@ object OilPaintApp {
         placePanels()
 
         val loco = locomotion ?: return
-        if (isSimulationPaused || isLoadingMirror) return
+        if (isSimulationPaused || isLoadingMirror || paused) {
+            if (BuildConfig.DEBUG) previousTick = 0L
+            return
+        }
+        val tickNanos = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
+        if (BuildConfig.DEBUG) {
+            if (previousTick == 0L) {
+                rayCostCount = 0
+                fpsFrames = 0
+                windowStart = tickNanos
+            } else {
+                // dt[i] starts at the previous tick, including across log windows.
+                if (fpsFrames == 0) firstBatchFrame = dynFrame
+                batchMicros!![fpsFrames] = previousBatchUs
+                batchBytes!![fpsFrames] = previousBatchBytes
+                intervals!![fpsFrames++] = (tickNanos - previousTick) / 1000
+            }
+            previousTick = tickNanos
+        }
 
         simTime += dt
         val hmdYawOffset = readHmdYawOffset()
         val snapshot = buildControllerSnapshot()
         anyControllerConnectedMirror = snapshot.anyConnected
 
-        val eyeBefore = loco.worldEyePosition()
+        val liveHead = if (hasRealHmdPose) latestHmdPos else anchor
+        val eyeBefore = loco.trackedEye(anchor, anchorYaw, liveHead)
         val res = coordinator.update(
             dtRaw = dt,
             scene = activeSceneId,
@@ -762,7 +975,22 @@ object OilPaintApp {
             isFirstPerson = loco.isFirstPerson,
             panelPose = activePanelPose,
             snapshot = snapshot,
-        )
+            water = autumnScene?.terrain,
+        ) { input, snap ->
+            val oldYaw = loco.cameraYaw
+            if (abs(snap) > 1e-5f) {
+                loco.applySnapTurn(snap)
+                coordinator.onRecenter()
+            }
+            loco.step(dt, input, hmdYawOffset)
+            if (hasRealHmdPose && abs(wrapAngle(loco.cameraYaw - oldYaw)) > 1e-5f) {
+                anchor = WandererLocomotion.pivotAnchorForTurn(anchor, liveHead, oldYaw, loco.cameraYaw)
+            }
+            InteractionCoordinator.FrameSpace(loco.trackedEye(anchor, anchorYaw, liveHead), liveHead, loco.cameraYaw)
+        }
+        if (activeSceneId == SceneId.AUTUMN) study.tick(dt)
+        else if (study.assisting) coordinator.canvas?.let { study.paintAlong(it, dt) }
+        recordStudy()
 
         // Dispatch coordinator haptics, audio cues, and toasts
         for (h in res.haptics) dispatchHaptic(h)
@@ -770,7 +998,7 @@ object OilPaintApp {
         res.toast?.let { flash(it) }
 
         // Dispatch discrete controller actions
-        if (res.togglePanel) executeTogglePanel()
+        if (res.togglePanel) updatePanel { it.setExpanded(it, !it.expanded) }
         if (res.cycleLandmark) executeCycleLandmark()
         if (res.resetPosition) executeResetPosition()
         if (res.toggleStepBack) {
@@ -781,16 +1009,6 @@ object OilPaintApp {
             val nextScene = if (activeSceneId == SceneId.AURORA) SceneId.AUTUMN else SceneId.AURORA
             requestScene(nextScene, fromUi = false)
             return
-        }
-
-        // Apply comfort snap turn & smooth locomotion pivoting cleanly around live HMD XZ position!
-        val oldCamYaw = loco.cameraYaw
-        if (abs(res.snapTurnRad) > 1e-5f) {
-            loco.applySnapTurn(res.snapTurnRad)
-        }
-        loco.step(dt, res.moveInput, hmdYawOffset)
-        if (hasRealHmdPose && abs(wrapAngle(loco.cameraYaw - oldCamYaw)) > 1e-5f) {
-            anchor = WandererLocomotion.pivotAnchorForTurn(anchor, latestHmdPos, oldCamYaw, loco.cameraYaw)
         }
 
         // Auto-respawn safely with gentle notice if player walks off extreme mountain boundary
@@ -842,18 +1060,28 @@ object OilPaintApp {
 
         // Apply world & sky transforms so user stands at loco.worldEyePosition() in 6DoF VR!
         val (worldPos, worldRot) = loco.worldRootTransform(anchor, anchorYaw)
-        val eyePos = loco.worldEyePosition()
+        // Native tracking continues independently. Avoid dirtying all child
+        // transforms on a static world during real positional head motion.
+        val firstWorldFrame = appliedWorldPos == null
+        val changed = appliedWorldPos != worldPos || appliedWorldRot != worldRot
+        val skyChanged = appliedWorldPos == null || appliedWorldRot != worldRot || appliedAnchor != anchor
+        appliedWorldPos = worldPos
+        appliedWorldRot = worldRot
+        appliedAnchor = anchor
+        val eyePos = loco.trackedEye(anchor, anchorYaw, liveHead)
         val listenerYaw = wrapAngle(loco.cameraYaw + hmdYawOffset)
         val listenerRight = Quat.fromYaw(listenerYaw).rotate(Vec3.RIGHT)
         dynFrame++
+        val batchStart = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
+        val bytesBefore = if (BuildConfig.DEBUG) RawMeshFactory.dynamicBytes else 0L
 
         if (activeScene == SceneId.AURORA) {
             val a = auroraScene ?: return
-            a.worldRoot.transform().apply {
+            if (changed) a.worldRoot.transform().apply {
                 setPosition(worldPos.sdk())
                 setQuaternion(worldRot.sdk())
             }
-            a.skyRoot.transform().apply {
+            if (skyChanged) a.skyRoot.transform().apply {
                 setPosition(anchor.sdk())
                 setQuaternion(worldRot.sdk())
             }
@@ -883,87 +1111,102 @@ object OilPaintApp {
                 }
             }
 
-            // Stagger dynamic RawMesh updates cleanly across 3 frame slots (maintains 52-65 FPS!)
-            when (dynFrame % 3) {
-                0 -> {
-                    val rippleState = coordinator.magicSim.auroraRippleState
-                    val baseGlow = 1.05f + 0.20f * sin(simTime * 0.14f) + 0.10f * sin(simTime * 0.41f + 1f) + 0.06f * sin(simTime * 1.1f + 2f)
-                    val glowStr = baseGlow * (1f + 0.34f * rippleState.glowPulse)
-                    AuroraSceneBuilder.updateAuroraRays(
-                        b = a.auroraRaysBuilder,
-                        seeds = a.raySeeds,
-                        time = simTime,
-                        glowStrength = glowStr,
-                        rippleState = rippleState,
-                    )
-                    RawMeshFactory.updateDynamicVertices(a.auroraRaysMesh, a.auroraRaysBuilder)
+            // Stagger the two pools, but refresh immediately if the viewpoint
+            // leaves a conservative stereo margin or crosses the doorway.
+            val sight = CabinSight.inside(a.terrain.cabin, eyePos, loco.worldEyePosition())
+            fun needsRefresh(previous: Vec3?) = if (sight == null) previous != null
+                else previous == null || previous.distanceTo(eyePos) > .095f
+            if (dynFrame % 3 == 0 || firstWorldFrame || needsRefresh(rayEye)) {
+                val rippleState = coordinator.magicSim.auroraRippleState
+                val baseGlow = 1.05f + 0.20f * sin(simTime * 0.14f) + 0.10f * sin(simTime * 0.41f + 1f) + 0.06f * sin(simTime * 1.1f + 2f)
+                val glowStr = baseGlow * (1f + 0.34f * rippleState.glowPulse)
+                val rayStart = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
+                AuroraSceneBuilder.updateAuroraRays(
+                    b = a.rays.builder,
+                    seeds = a.raySeeds,
+                    time = simTime,
+                    glowStrength = glowStr,
+                    rippleState = rippleState,
+                    brushDirection = study.direction,
+                    brushPressure = study.pressure,
+                    sight = sight,
+                )
+                val generated = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
+                a.rays.submit()
+                if (BuildConfig.DEBUG) {
+                    val data = rayCosts!!
+                    data[rayCostCount++] = dynFrame.toLong()
+                    data[rayCostCount++] = (generated - rayStart) / 1000
+                    data[rayCostCount++] = a.rays.compactUs
+                    data[rayCostCount++] = a.rays.submitUs
                 }
-                1 -> {
-                    val rotatedLantern = loco.feetPos + Quat.fromYaw(loco.wandererYaw).rotate(WandererBuilder.LANTERN_LOCAL_POS)
-                    val snowImp = coordinator.magicSim.auroraSnowImpulse(
-                        fallbackLampPos = rotatedLantern,
-                        isFirstPerson = loco.isFirstPerson,
-                        rightConnected = res.rightConnected,
-                    )
-                    AuroraSceneBuilder.updateSnowFlurries(
-                        b = a.snowFlurryBuilder,
-                        seeds = a.snowSeeds,
-                        terrain = a.terrain,
-                        eyePos = eyePos,
-                        lampPos = rotatedLantern,
-                        time = simTime,
-                        snowImpulse = snowImp,
-                    )
-                    RawMeshFactory.updateDynamicVertices(a.snowFlurryMesh, a.snowFlurryBuilder)
+                rayEye = sight?.eye
+            }
+            if (dynFrame % 3 == 1 || firstWorldFrame || needsRefresh(snowEye)) {
+                val rotatedLantern = loco.feetPos + Quat.fromYaw(loco.wandererYaw).rotate(WandererBuilder.LANTERN_LOCAL_POS)
+                val snowImp = coordinator.magicSim.auroraSnowImpulse(
+                    fallbackLampPos = rotatedLantern,
+                    isFirstPerson = loco.isFirstPerson,
+                    rightConnected = res.rightConnected,
+                )
+                AuroraSceneBuilder.updateSnowFlurries(
+                    b = a.snow.builder,
+                    seeds = a.snowSeeds,
+                    terrain = a.terrain,
+                    eyePos = eyePos,
+                    lampPos = rotatedLantern,
+                    time = simTime,
+                    snowImpulse = snowImp,
+                    sight = sight,
+                )
+                a.snow.submit()
+                snowEye = sight?.eye
+            }
+            if (dynFrame % 6 == 1) {
+                AuroraSceneBuilder.updateSmokeAndSteam(
+                    b = a.smokeSteamBuilder,
+                    chimneyTop = a.chimneyTop,
+                    mugSteamOrigin = a.mugSteamOrigin,
+                    eyePos = eyePos,
+                    time = simTime,
+                )
+                RawMeshFactory.updateDynamicVertices(a.smokeSteamMesh, a.smokeSteamBuilder)
+            }
+            if (dynFrame % 3 == 2) {
+                // Shooting oil-paint meteors + Starry-Night swirls + animated hearth fire/sparks/near-field ice dust!
+                AuroraSceneBuilder.updateSkyWonder(
+                    b = a.skyWonderBuilder,
+                    seeds = a.skyWonderSeeds,
+                    time = simTime,
+                )
+                RawMeshFactory.updateDynamicVertices(a.skyWonderMesh, a.skyWonderBuilder)
 
-                    // Update curling chimney woodsmoke & hot mug steam at ~10Hz (72 quads = ~0.03 ms)
-                    if (((dynFrame / 3) and 1) == 0) {
-                        AuroraSceneBuilder.updateSmokeAndSteam(
-                            b = a.smokeSteamBuilder,
-                            chimneyTop = a.chimneyTop,
-                            mugSteamOrigin = a.mugSteamOrigin,
-                            eyePos = eyePos,
-                            time = simTime,
-                        )
-                        RawMeshFactory.updateDynamicVertices(a.smokeSteamMesh, a.smokeSteamBuilder)
-                    }
-                }
-                2 -> {
-                    // Shooting oil-paint meteors + Starry-Night swirls + animated hearth fire/sparks/near-field ice dust!
-                    AuroraSceneBuilder.updateSkyWonder(
-                        b = a.skyWonderBuilder,
-                        seeds = a.skyWonderSeeds,
-                        time = simTime,
-                    )
-                    RawMeshFactory.updateDynamicVertices(a.skyWonderMesh, a.skyWonderBuilder)
-
-                    val rotatedLantern = loco.feetPos + Quat.fromYaw(loco.wandererYaw).rotate(WandererBuilder.LANTERN_LOCAL_POS)
-                    val snowImp = coordinator.magicSim.auroraSnowImpulse(
-                        fallbackLampPos = rotatedLantern,
-                        isFirstPerson = loco.isFirstPerson,
-                        rightConnected = res.rightConnected,
-                    )
-                    AuroraSceneBuilder.updateHearthAndIceDust(
-                        b = a.hearthDustBuilder,
-                        seeds = a.hearthSeeds,
-                        terrain = a.terrain,
-                        fireCenter = a.fireCenter,
-                        candlePositions = a.candlePositions,
-                        eyePos = eyePos,
-                        lampPos = rotatedLantern,
-                        time = simTime,
-                        snowImpulse = snowImp,
-                    )
-                    RawMeshFactory.updateDynamicVertices(a.hearthDustMesh, a.hearthDustBuilder)
-                }
+                val rotatedLantern = loco.feetPos + Quat.fromYaw(loco.wandererYaw).rotate(WandererBuilder.LANTERN_LOCAL_POS)
+                val snowImp = coordinator.magicSim.auroraSnowImpulse(
+                    fallbackLampPos = rotatedLantern,
+                    isFirstPerson = loco.isFirstPerson,
+                    rightConnected = res.rightConnected,
+                )
+                AuroraSceneBuilder.updateHearthAndIceDust(
+                    b = a.hearthDustBuilder,
+                    seeds = a.hearthSeeds,
+                    terrain = a.terrain,
+                    fireCenter = a.fireCenter,
+                    candlePositions = a.candlePositions,
+                    eyePos = eyePos,
+                    lampPos = rotatedLantern,
+                    time = simTime,
+                    snowImpulse = snowImp,
+                )
+                RawMeshFactory.updateDynamicVertices(a.hearthDustMesh, a.hearthDustBuilder)
             }
         } else {
             val u = autumnScene ?: return
-            u.worldRoot.transform().apply {
+            if (changed) u.worldRoot.transform().apply {
                 setPosition(worldPos.sdk())
                 setQuaternion(worldRot.sdk())
             }
-            u.skyRoot.transform().apply {
+            if (skyChanged) u.skyRoot.transform().apply {
                 setPosition(anchor.sdk())
                 setQuaternion(worldRot.sdk())
             }
@@ -1025,6 +1268,9 @@ object OilPaintApp {
 
         // Update shared interactive impasto strokes / autumn vortex leaves / luminous glow FX (0 cost when idle!)
         val paintingNow = res.wandMode == WandVisualMode.AURORA_PAINT || res.wandMode == WandVisualMode.AUTUMN_PAINT
+        coordinator.canvas?.let { frame ->
+            studio?.update(study, activeScene, frame, autumnScene?.terrain, eyePos, simTime, dynFrame)
+        }
         fxHost?.let { host ->
             host.updateMeshes(
                 brush = coordinator.brushBuffer,
@@ -1033,7 +1279,12 @@ object OilPaintApp {
                 dynFrame = dynFrame,
                 paintingNow = paintingNow,
             )
-            host.syncWorldTransform(worldPos, worldRot)
+            if (changed) host.syncWorldTransform(worldPos, worldRot)
+        }
+
+        if (BuildConfig.DEBUG) {
+            previousBatchUs = (java.lang.System.nanoTime() - batchStart) / 1000
+            previousBatchBytes = RawMeshFactory.dynamicBytes - bytesBefore
         }
 
         // Refresh HUD readouts at ~10Hz
@@ -1050,7 +1301,17 @@ object OilPaintApp {
             val rc = res.rightConnected
             val wm = res.wandMode
             val strokes = res.activeBrushStrokes
+            val active = study.active
+            val task = study.step
+            val goal = study.bayName
+            val hint = study.hint
+            val progress = "金脊 ${study.lines.size}/3    归湾 ${study.caught}/3    撤销 ${study.undos}"
             mainHandler.post {
+                hud.studying = active
+                hud.task = task
+                hud.goal = goal
+                hud.message = hint
+                hud.progress = progress
                 hud.stepBackDistance = dist
                 hud.isFirstPerson = fp
                 hud.leftConnected = lc
@@ -1060,11 +1321,25 @@ object OilPaintApp {
             }
         }
 
-        // Performance & state telemetry every 3 seconds
-        fpsFrames++
-        fpsTimer += dt
-        if (fpsTimer >= 3f) {
-            lastFps = fpsFrames / fpsTimer
+        if (BuildConfig.DEBUG) {
+            val window = tickNanos - windowStart
+            if (window < 3_000_000_000L && fpsFrames < intervals!!.size) return
+            val lastFps = fpsFrames * 1_000_000_000f / window
+            val values = intervals!!.copyOf(fpsFrames)
+            // Send short chunks to stay below the logcat per-entry byte limit.
+            for (start in 0 until rayCostCount step (4 * 40)) {
+                val end = minOf(start + 4 * 40, rayCostCount)
+                Log.i("OilRays", "frameGenCompactSubmitUs=" + rayCosts!!.copyOfRange(start, end).joinToString(","))
+            }
+            rayCostCount = 0
+            Log.i("OilBatch", "first=$firstBatchFrame renderUs=${batchMicros!!.copyOf(fpsFrames).joinToString(",")}")
+            Log.i("OilBatch", "first=$firstBatchFrame bytes=${batchBytes!!.copyOf(fpsFrames).joinToString(",")}")
+            if (activeScene == SceneId.AURORA) auroraScene?.let {
+                Log.i("OilPaintPerf", "visible/uploaded rays=${it.rays.visible}/${it.rays.submitted} " +
+                    "snow=${it.snow.visible}/${it.snow.submitted}")
+            }
+            Log.i("OilFrames", "scene=$activeScene pos=${coordinator.landmarks.activeViewpointId} " +
+                "bytes=${RawMeshFactory.dynamicBytes} failed=${RawMeshFactory.failures} dtUs=${values.joinToString(",")}")
             Log.i(
                 "OilPaintPerf",
                 String.format(
@@ -1076,12 +1351,12 @@ object OilPaintApp {
                     loco.feetPos.y,
                     loco.feetPos.z,
                     loco.stepBackDistance,
-                    panelExpandedMirror,
+                    panel.expanded,
                     res.activeBrushStrokes,
                 ),
             )
             fpsFrames = 0
-            fpsTimer = 0f
+            windowStart = tickNanos
         }
     }
 
@@ -1091,7 +1366,11 @@ object OilPaintApp {
         val prov = controllers
         // Read listener-cached poses, falling back to provider.latestData if listener has not fired yet
         var (lp, rp) = latestCtrlPoses
-        if (!lp.connected && !rp.connected && prov != null) {
+        val poseAt = lastControllerPoseAt
+        if (poseAt != 0L && now - poseAt > 400_000_000L) {
+            lp = HandPoseSnapshot()
+            rp = HandPoseSnapshot()
+        } else if (poseAt == 0L && prov != null) {
             val ld = prov.latestData
             lp = toHandPose(ld.left)
             rp = toHandPose(ld.right)
@@ -1214,35 +1493,40 @@ object OilPaintApp {
         val hudRight = hudRotBase.rotate(Vec3.RIGHT)
         val headOrigin = if (hasRealHmdPose) latestHmdPos else anchor
 
-        val showMain = !isLoadingMirror && panelExpandedMirror
+        val layout = panel
+        val showMain = layout.showMain(isLoadingMirror)
         controlPanelEntity?.let { p ->
             if (controlShown != showMain) {
                 p.enabled = showMain
                 controlShown = showMain
             }
             if (showMain) {
+                val side = study.active || coordinator.landmarks.activeViewpointId == "easel"
                 val panelPos = Vec3(headOrigin.x, anchor.y, headOrigin.z) +
-                    hudFwd * 1.88f + hudRight * (-0.50f) + Vec3(0f, -0.14f, 0f)
+                    hudFwd * (if (side) 1.14f else 1.68f) + hudRight * (if (side) -.63f else -.56f) + Vec3(0f, .018f, 0f)
                 val panelRot = hudRotBase * Quat.axisAngle(Vec3.UP, 0.25f) * Quat.axisAngle(Vec3.RIGHT, -0.07f)
-                p.transform().apply {
-                    setPosition(panelPos.sdk())
-                    setQuaternion(panelRot.sdk())
+                if (!activePanelPose.visible || panelRot != activePanelPose.rotation ||
+                    panelPos.distanceTo(activePanelPose.center) > .0005f) {
+                    p.transform().apply {
+                        setPosition(panelPos.sdk())
+                        setQuaternion(panelRot.sdk())
+                    }
+                    activePanelPose = StagePanelPose(
+                        visible = true,
+                        center = panelPos,
+                        rotation = panelRot,
+                        halfWidth = .29f,
+                        halfHeight = .22f,
+                    )
                 }
-                activePanelPose = StagePanelPose(
-                    visible = true,
-                    center = panelPos,
-                    rotation = panelRot,
-                    halfWidth = 0.44f,
-                    halfHeight = 0.32f,
-                )
-            } else {
+            } else if (activePanelPose.visible) {
                 activePanelPose = StagePanelPose(visible = false)
             }
         }
 
         // Tiny reopen pill ONLY when HUD is hidden AND no controller is connected (so hand-only / semantic tests can reopen).
         // With controllers connected, pressing Y gives a 100% pure unobstructed painting view!
-        val showReopen = !isLoadingMirror && !panelExpandedMirror && !anyControllerConnectedMirror
+        val showReopen = layout.showReopen(isLoadingMirror, anyControllerConnectedMirror)
         reopenPanelEntity?.let { p ->
             if (reopenShown != showReopen) {
                 p.enabled = showReopen

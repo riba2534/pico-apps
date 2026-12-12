@@ -66,6 +66,21 @@ class WandererLocomotion(
         private set
     private var stepAccum: Float = 0f
     private var smoothedEyeY: Float = Float.NaN
+    private var viewingHeight: Float? = null
+
+    /** Seated viewpoint by the brook. This changes the virtual base only.
+     * Real head translation, crouching and stereo separation are unchanged. */
+    fun sitByStream(aboveWater: Float) {
+        val wood = terrain as? AutumnTerrain ?: return
+        viewingHeight = wood.streamWaterHeightAt(feetPos.x, feetPos.z) + clamp(aboveWater, .42f, 1f)
+        smoothedEyeY = Float.NaN
+    }
+
+    fun sitByWindow() {
+        val snow = terrain as? AuroraTerrain ?: return
+        viewingHeight = snow.easel.northWindow.y - .105f
+        smoothedEyeY = Float.NaN
+    }
 
     val isFirstPerson: Boolean get() = stepBackDistance < 0.75f
     val showWanderer: Boolean get() = stepBackDistance >= 0.85f
@@ -95,6 +110,7 @@ class WandererLocomotion(
         stepBackDistance = wantStepBack
         stepAccum = 0f
         smoothedEyeY = Float.NaN
+        viewingHeight = null
     }
 
     fun toggleStepBack() {
@@ -149,7 +165,7 @@ class WandererLocomotion(
             val uy = my / rawMag
             val dirX = fwdX * uy + rightX * ux
             val dirZ = fwdZ * uy + rightZ * ux
-            val maxSpd = if (input.sprint) SPRINT_SPEED else WALK_SPEED
+            val maxSpd = if (isIndoors) (if (input.sprint) 2.3f else 1.25f) else if (input.sprint) SPRINT_SPEED else WALK_SPEED
             val spd = maxSpd * clampedMag
             targetVx = dirX * spd
             targetVz = dirZ * spd
@@ -229,6 +245,7 @@ class WandererLocomotion(
         feetPos = Vec3(nx, ny, nz)
 
         // Smooth camera Y floor-follow to prevent jarring vertical jerks over steep ridges
+        if (speed > .10f || !grounded || wantStepBack > .45f) viewingHeight = null
         val targetEyeY = computeRawEyeY(feetPos, stepBackDistance, cameraYaw)
         smoothedEyeY = if (!smoothedEyeY.isFinite() || !grounded) {
             targetEyeY
@@ -258,7 +275,7 @@ class WandererLocomotion(
         val ex = feet.x + backX * stepBack + rightX * sideOffset
         val ez = feet.z + backZ * stepBack + rightZ * sideOffset
         val minGround = terrain.heightAt(ex, ez) + 0.65f
-        return max(feet.y + liftOffset, minGround)
+        return max(viewingHeight ?: (feet.y + liftOffset), minGround)
     }
 
     /**
@@ -284,6 +301,9 @@ class WandererLocomotion(
      * World root transform to place the entire 3D world around the VR user's physical [anchor] & [anchorYaw]
      * so that the user stands at [worldEyePosition] facing [cameraYaw].
      */
+    fun trackedEye(anchor: Vec3, anchorYaw: Float, head: Vec3): Vec3 =
+        worldEyePosition() + Quat.fromYaw(cameraYaw - anchorYaw).rotate(head - anchor)
+
     fun worldRootTransform(anchor: Vec3, anchorYaw: Float): Pair<Vec3, Quat> {
         val eye = worldEyePosition()
         val rot = Quat.fromYaw(anchorYaw - cameraYaw)

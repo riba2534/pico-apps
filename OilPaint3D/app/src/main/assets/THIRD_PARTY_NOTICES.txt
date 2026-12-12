@@ -1,0 +1,31 @@
+立体油画世界 · OilPaint3D
+Third-party notices
+
+Oil paint by @blendi (Patch)
+Copyright (c) 2026 Patch
+https://patch.gg/blendi/oil-paint
+https://git.patch.gg/blendi/oil-paint.git
+Reference release 1.1.3, commit 804c65fa3a6c6fcdc732ed1bde450fd140cfb4e9
+https://patch.gg/blendi/oil-paint/files/LICENCE-NOTES.md
+
+Portions adapted from the MIT-licensed procedural demo and painter code,
+with Kotlin, stereo mesh, palette, terrain, light and interaction changes.
+See licenses/Patch-MIT.txt in this APK for the copyright and permission notice.
+
+  src/world/noise.js, src/oilpaint/common.js
+    Seeded random numbers, noise and shader hashes in oil/Noise.kt.
+  src/oilpaint/, src/night/main.js, src/night/paint.js
+    Lighting, colour, sky and brush algorithms in oil/OilColor.kt,
+    render/BrushAtlas.kt, GroundPaint.kt and SkyAndGroundTextures.kt.
+  src/night/, src/world/, src/figure/
+    Terrain, smooth minimum, layout and procedural painting in oil/OilMath.kt,
+    oil/TerrainModels.kt,
+    scene/*Builder.kt and the generated static mesh and texture assets.
+
+Patch identifies the art drawn by the original procedural scenes as CC0 1.0.
+See licenses/CC0-1.0.txt and https://creativecommons.org/publicdomain/zero/1.0/
+This statement applies to that upstream art. It does not relicense this app.
+The web runtime, three.js, Rapier, reference screenshots, starter man models
+and animation files are not bundled. The app synthesizes audio separately
+with tools/gen_audio.py. The launcher uses the repository artwork
+assets/logos/oil-paint-3d.png, outside the Patch grant.

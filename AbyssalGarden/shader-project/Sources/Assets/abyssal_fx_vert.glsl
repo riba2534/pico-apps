@@ -32,13 +32,14 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
 void fxVert(
     vec3 posO, vec3 camW, vec4 vcol, vec2 uv0, vec2 uv1, vec4 uv2,
-    float uTime, vec4 rootPos, vec4 rootRot, vec4 uSwimFlow,
+    float uTime, vec4 rootPos, vec4 rootRot, vec4 uSwimFlow, vec4 uEyeCenter,
     out vec3 outOffset
 ) {
     float mode = vcol.r;
@@ -57,7 +58,7 @@ void fxVert(
         return;
     }
 
-    vec3 camG = stageToGardenPos(camW, rootPos, rootRot);
+    vec3 camG = uEyeCenter.w > 0.5 ? uEyeCenter.xyz : stageToGardenPos(camW, rootPos, rootRot);
     vec3 targetG = posO;
     float sz = 0.04;
     vec3 stretchDir = vec3(0.0);
@@ -93,6 +94,7 @@ void fxVert(
         float d = length(p - camG);
         float baseSz = 0.007 + 0.015 * uv1.x * uv1.x;
         sz = (p.y > -0.35 || d > 4.6) ? 0.0 : baseSz;
+        sz *= ss(4.06, 3.55, d) * ss(0.32, 0.62, d);
         targetG = p;
     } else if (mode < 0.90) {
         // Tyndall Sunlit Micro-Dust Motes (16m cube — sparkle vividly inside sunlit god-ray shafts!)
@@ -103,7 +105,7 @@ void fxVert(
         p = camG + (fract((p - camG) / B + vec3(0.5)) - vec3(0.5)) * B;
         float d = length(p - camG);
         float baseSz = 0.010 + 0.022 * uv1.x * uv1.x;
-        sz = (p.y > -0.35 || d > 9.5) ? 0.0 : max(baseSz, d * 0.0012);
+        sz = (p.y > -0.35 || d > 9.5) ? 0.0 : max(baseSz, d * 0.0012) * ss(7.84, 6.9, d);
         targetG = p;
     } else {
         float B = 36.0;
@@ -113,7 +115,7 @@ void fxVert(
         p = camG + (fract((p - camG) / B + vec3(0.5)) - vec3(0.5)) * B;
         float d = length(p - camG);
         float baseSz = 0.015 + 0.048 * uv1.x * uv1.x * uv1.x;
-        sz = (p.y > -0.4) ? 0.0 : max(baseSz, d * 0.0014);
+        sz = (p.y > -0.4) ? 0.0 : max(baseSz, d * 0.0014) * ss(17.8, 16.0, d);
         targetG = p;
 
         // Subtle organic marine-snow elongation during high-speed sprint or brisk vertical climb/dive

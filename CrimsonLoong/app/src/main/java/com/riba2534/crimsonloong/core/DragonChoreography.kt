@@ -1,5 +1,6 @@
 package com.riba2534.crimsonloong.core
 
+import com.riba2534.crimsonloong.BuildConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -37,6 +38,7 @@ data class DragonPose(
     val scaleK: Float,
 ) {
     val isVisible: Boolean get() = vis > 0.005f
+
 
     /** Forward (+Z in head local space) direction in world coordinates. */
     fun headForward(): Vec3 = headQuat.rotate(Vec3.FORWARD).normalized(Vec3.FORWARD)
@@ -119,7 +121,7 @@ data class DragonPose(
 
 /**
  * Decodes our baked 15Hz exact full-body dragon animation binary (.canm)
- * and provides allocation-light 90Hz interpolated sampling with optional interactive roar boost.
+ * and provides interpolated sampling with optional interactive roar boost.
  */
 class DragonTrack private constructor(
     val nFrames: Int,
@@ -140,6 +142,20 @@ class DragonTrack private constructor(
         interactiveRoar: Float = 0f,
         overlay: DragonInteractionOverlay? = null,
     ): DragonPose {
+        val base = basePose(rawTime)
+        if (overlay == null && interactiveRoar <= 0f) return base
+        return overlay(base, rawTime, interactiveRoar, overlay)
+    }
+
+    private var cachedTime = Float.NaN
+    private lateinit var cachedPose: DragonPose
+    var fullSamples = 0
+        private set
+
+    /** Knots are scratch data, valid until the next different film time. */
+    private fun basePose(rawTime: Float): DragonPose {
+        if (rawTime == cachedTime) return cachedPose
+        if (BuildConfig.DEBUG) fullSamples++
         val dur = (nFrames - 1) / fps
         val t = clamp(rawTime, 0f, dur)
         val fIdx = t * fps
@@ -166,48 +182,6 @@ class DragonTrack private constructor(
         val reachBase = lerp(data.getFloat(off0 + 68), data.getFloat(off1 + 68), u)
         val vis = lerp(data.getFloat(off0 + 72), data.getFloat(off1 + 72), u)
         val speed = lerp(data.getFloat(off0 + 76), data.getFloat(off1 + 76), u)
-
-        val burst = clamp(max(interactiveRoar, overlay?.roarBurst ?: 0f), 0f, 1.35f)
-        val burstNorm = clamp(burst, 0f, 1f)
-        val preCharge = clamp(overlay?.roarCharge ?: 0f, 0f, 1f)
-        val gazeLock = clamp(overlay?.gazeLockWeight ?: 0f, 0f, 1f)
-        val tremorTime = overlay?.wallTimeSec ?: rawTime
-
-        val jaw = clamp(max(jawBase, max(0.92f * burstNorm, 0.36f * preCharge)), 0f, 1f)
-        val roar = clamp(max(roarBase, burstNorm), 0f, 1f)
-        val charge = clamp(max(chargeBase, max(0.75f * burstNorm, 0.90f * preCharge)), 0f, 1f)
-        val breath = clamp(max(breathBase, 0.95f * burst), 0f, 1.35f)
-        val glow = clamp(max(glowBase, max(1.0f * burstNorm, 0.55f * preCharge)) + 0.28f * gazeLock, 0f, 1.35f)
-        val lid = lidBase * (1f - max(burstNorm, 0.65f * gazeLock))
-
-        // Additive head attitude: bounded pearl gaze + roar tilt-back & tremor, keeping mouthPos synced!
-        val headPos = hp0.lerpTo(hp1, u)
-        val baseHeadQuat = hq0.slerpTo(hq1, u)
-        val baseMouthPos = mp0.lerpTo(mp1, u)
-
-        val gazeYaw = clamp(overlay?.gazeYawRad ?: 0f, -DragonPearlState.MAX_GAZE_YAW_RAD, DragonPearlState.MAX_GAZE_YAW_RAD)
-        val gazePitch = clamp(overlay?.gazePitchRad ?: 0f, -DragonPearlState.MAX_GAZE_PITCH_RAD, DragonPearlState.MAX_GAZE_PITCH_RAD)
-        var localDeltaQ = Quat.IDENTITY
-        if (kotlin.math.abs(gazeYaw) > 1e-4f || kotlin.math.abs(gazePitch) > 1e-4f) {
-            localDeltaQ = Quat.fromYaw(gazeYaw) * Quat.fromAxisAngle(Vec3.RIGHT, gazePitch)
-        }
-        if (burst > 0.01f || preCharge > 0.05f) {
-            val pitchBack = -0.24f * burstNorm - 0.07f * preCharge +
-                (0.015f * burstNorm + 0.006f * preCharge) * sin(tremorTime * 49f)
-            localDeltaQ = localDeltaQ * Quat.fromAxisAngle(Vec3.RIGHT, pitchBack)
-        }
-
-        val hq: Quat
-        val mouthPos: Vec3
-        if (localDeltaQ !== Quat.IDENTITY) {
-            hq = baseHeadQuat * localDeltaQ
-            // Rotate mouth offset from baseHeadQuat frame into adjusted hq frame so fire plume aligns with jaws!
-            val localMouth = baseHeadQuat.conjugate().rotate(baseMouthPos - headPos)
-            mouthPos = headPos + hq.rotate(localMouth)
-        } else {
-            hq = baseHeadQuat
-            mouthPos = baseMouthPos
-        }
 
         // 4 Legs at +80 (each 32 bytes)
         val legs = Array(4) { li ->
@@ -251,16 +225,16 @@ class DragonTrack private constructor(
         val headScale = if (hs0 <= 0.001f || hs1 <= 0.001f) max(hs0, hs1) else lerp(hs0, hs1, u)
 
         return DragonPose(
-            headPos = headPos,
-            headQuat = hq,
+            headPos = hp0.lerpTo(hp1, u),
+            headQuat = hq0.slerpTo(hq1, u),
             headScale = headScale,
-            mouthPos = mouthPos,
-            jaw = jaw,
-            roar = roar,
-            charge = charge,
-            breath = breath,
-            glow = glow,
-            lid = lid,
+            mouthPos = mp0.lerpTo(mp1, u),
+            jaw = jawBase,
+            roar = roarBase,
+            charge = chargeBase,
+            breath = breathBase,
+            glow = glowBase,
+            lid = lidBase,
             reach = reachBase,
             vis = vis,
             speed = speed,
@@ -271,7 +245,64 @@ class DragonTrack private constructor(
             nKnots = nKnots,
             bodyLen = bodyLen,
             scaleK = scaleK,
-        )
+        ).also {
+            cachedPose = it
+            cachedTime = rawTime
+        }
+    }
+
+    private fun overlay(
+        base: DragonPose,
+        rawTime: Float,
+        interactiveRoar: Float,
+        overlay: DragonInteractionOverlay?,
+    ): DragonPose {
+        val burst = clamp(max(interactiveRoar, overlay?.roarBurst ?: 0f), 0f, 1.35f)
+        val burstNorm = clamp(burst, 0f, 1f)
+        val preCharge = clamp(overlay?.roarCharge ?: 0f, 0f, 1f)
+        val gazeLock = clamp(overlay?.gazeLockWeight ?: 0f, 0f, 1f)
+        if (burst == 0f && preCharge == 0f && gazeLock == 0f &&
+            (overlay?.gazeYawRad ?: 0f) == 0f && (overlay?.gazePitchRad ?: 0f) == 0f
+        ) return base
+        val tremorTime = overlay?.wallTimeSec ?: rawTime
+
+        val jaw = clamp(max(base.jaw, max(0.92f * burstNorm, 0.36f * preCharge)), 0f, 1f)
+        val roar = clamp(max(base.roar, burstNorm), 0f, 1f)
+        val charge = clamp(max(base.charge, max(0.75f * burstNorm, 0.90f * preCharge)), 0f, 1f)
+        val breath = clamp(max(base.breath, 0.95f * burst), 0f, 1.35f)
+        val glow = clamp(max(base.glow, max(1.0f * burstNorm, 0.55f * preCharge)) + 0.28f * gazeLock, 0f, 1.35f)
+        val lid = base.lid * (1f - max(burstNorm, 0.65f * gazeLock))
+
+        // Additive head attitude: bounded pearl gaze + roar tilt-back & tremor, keeping mouthPos synced!
+        val headPos = base.headPos
+        val baseHeadQuat = base.headQuat
+        val baseMouthPos = base.mouthPos
+
+        val gazeYaw = clamp(overlay?.gazeYawRad ?: 0f, -DragonPearlState.MAX_GAZE_YAW_RAD, DragonPearlState.MAX_GAZE_YAW_RAD)
+        val gazePitch = clamp(overlay?.gazePitchRad ?: 0f, -DragonPearlState.MAX_GAZE_PITCH_RAD, DragonPearlState.MAX_GAZE_PITCH_RAD)
+        var localDeltaQ = Quat.IDENTITY
+        if (kotlin.math.abs(gazeYaw) > 1e-4f || kotlin.math.abs(gazePitch) > 1e-4f) {
+            localDeltaQ = Quat.fromYaw(gazeYaw) * Quat.fromAxisAngle(Vec3.RIGHT, gazePitch)
+        }
+        if (burst > 0.01f || preCharge > 0.05f) {
+            val pitchBack = -0.24f * burstNorm - 0.07f * preCharge +
+                (0.015f * burstNorm + 0.006f * preCharge) * sin(tremorTime * 49f)
+            localDeltaQ = localDeltaQ * Quat.fromAxisAngle(Vec3.RIGHT, pitchBack)
+        }
+
+        val hq: Quat
+        val mouthPos: Vec3
+        if (localDeltaQ !== Quat.IDENTITY) {
+            hq = baseHeadQuat * localDeltaQ
+            // Rotate mouth offset from baseHeadQuat frame into adjusted hq frame so fire plume aligns with jaws!
+            val localMouth = baseHeadQuat.conjugate().rotate(baseMouthPos - headPos)
+            mouthPos = headPos + hq.rotate(localMouth)
+        } else {
+            hq = baseHeadQuat
+            mouthPos = baseMouthPos
+        }
+        return base.copy(headQuat = hq, mouthPos = mouthPos, jaw = jaw, roar = roar,
+            charge = charge, breath = breath, glow = glow, lid = lid)
     }
 
     private fun readVec3(off: Int): Vec3 =

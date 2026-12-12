@@ -17,6 +17,14 @@ enum class TurnMode(
     fun toggle(): TurnMode = if (this == SNAP_30) SMOOTH else SNAP_30
 }
 
+/** Mechanical switches can close before a full analog pull. Respect any nonzero analog
+ * reading, including a resting finger. A pure digital controller reports zero throughout. */
+private fun ControllerHandSnapshot.pull(): Float = when {
+    !triggerValue.isFinite() -> 0f
+    triggerValue == 0f && triggerPressed -> 1f
+    else -> clamp(triggerValue)
+}
+
 /** Pure Kotlin per-hand controller snapshot (no Spatial SDK dependencies). */
 data class ControllerHandSnapshot(
     val stickX: Float = 0f,
@@ -49,7 +57,7 @@ object ButtonLatchBits {
 }
 
 /**
- * Lock-free bridge between the 90-120Hz ControllerActionListener background thread
+ * Synchronized bridge between the 90-120Hz ControllerActionListener background thread
  * and the 30-90Hz ECS render loop so rapid button clicks or quick trigger pulls
  * between rendered frames are NEVER lost.
  */
@@ -65,9 +73,14 @@ class ControllerEdgeLatch {
     @Volatile private var prevRStick = false
     @Volatile private var prevLTrigHigh = false
     @Volatile private var prevRTrigHigh = false
+    private var needBaseline = false
+    private var gapPending = false
+    private var newSample = false
 
     @Synchronized
     fun onSnapshot(snapshot: DualControllerSnapshot) {
+        val last = latestRef.get()
+        val gap = last != null && snapshot.timestampMs - last.timestampMs !in 0..DragonInputProcessor.DISCONNECT_TIMEOUT_MS
         val l = snapshot.left
         val r = snapshot.right
         var bits = 0
@@ -79,10 +92,10 @@ class ControllerEdgeLatch {
         if (l.stickPressed && !prevLStick) bits = bits or ButtonLatchBits.L_STICK
         if (r.stickPressed && !prevRStick) bits = bits or ButtonLatchBits.R_STICK
 
-        val lTrig = sanitizeUnit(l.triggerValue)
-        val rTrig = sanitizeUnit(r.triggerValue)
-        val lTrigNow = if (prevLTrigHigh) lTrig > 0.32f || l.triggerPressed else lTrig >= 0.68f || l.triggerPressed
-        val rTrigNow = if (prevRTrigHigh) rTrig > 0.35f || r.triggerPressed else rTrig >= 0.72f || r.triggerPressed
+        val lTrig = l.pull()
+        val rTrig = r.pull()
+        val lTrigNow = if (prevLTrigHigh) lTrig > 0.32f else lTrig >= 0.68f
+        val rTrigNow = if (prevRTrigHigh) rTrig > 0.35f else rTrig >= 0.72f
         if (lTrigNow && !prevLTrigHigh) bits = bits or ButtonLatchBits.L_TRIGGER
         if (rTrigNow && !prevRTrigHigh) bits = bits or ButtonLatchBits.R_TRIGGER
 
@@ -96,17 +109,50 @@ class ControllerEdgeLatch {
         prevRTrigHigh = rTrigNow
 
         latestRef.set(snapshot)
-        if (bits != 0) {
+        newSample = true
+        // A fresh callback may arrive before the next scene tick observes the timeout.
+        if (gap) gapPending = true
+        if (needBaseline || gap) {
+            // The first sample after a break establishes levels. A held key is not a fresh press.
+            needBaseline = false
+            latchedBits.set(0)
+        } else if (bits != 0) {
             latchedBits.getAndUpdate { cur -> cur or bits }
         }
+    }
+
+    /** Pair the edge set with the exact same (or later, released) grip and trigger sample. */
+    @Synchronized
+    fun consumeInto(frame: ProcessedControllerFrame, suppressActions: Boolean = false): DualControllerSnapshot? {
+        frame.buttons = consumeLatchedBits()
+        frame.newSample = newSample
+        newSample = false
+        frame.callbackGap = gapPending
+        gapPending = false
+        if (suppressActions) {
+            // Retain the right stick sample for turning while waiting for the other hand.
+            frame.buttons = 0
+            needBaseline = true
+        }
+        return latest()
     }
 
     fun latest(): DualControllerSnapshot? = latestRef.get()
 
     fun consumeLatchedBits(): Int = latchedBits.getAndSet(0)
 
+    /** A panel action supersedes pending edges, but does not release any physical button. */
+    @Synchronized
+    fun discardPending() {
+        latchedBits.set(0)
+    }
+
+    /** Only for an interruption in the physical input stream. */
     @Synchronized
     fun reset() {
+        needBaseline = true
+        newSample = false
+        gapPending = false
         latestRef.set(null)
         latchedBits.set(0)
         prevA = false
@@ -119,11 +165,48 @@ class ControllerEdgeLatch {
         prevRTrigHigh = false
     }
 
-    private fun sanitizeUnit(v: Float): Float = if (v.isFinite()) clamp(v, 0f, 1f) else 0f
+}
+
+/** Input ownership across scene updates and playback transitions. */
+internal class PlaybackControls(private val nowMs: () -> Long) {
+    val edges = ControllerEdgeLatch()
+    val processor = DragonInputProcessor()
+    val frame = ProcessedControllerFrame()
+    private var turnOnly = false
+    private var leftSampleValid = false
+    private var rightSampleValid = false
+
+    fun resetEffects() {
+        // A callback may already have recorded the next press since consumeInto().
+        processor.resetTransientState(requireRelease = true)
+        frame.reset()
+    }
+
+    fun read(
+        dt: Float, leftUiBlocked: Boolean, rightUiBlocked: Boolean, trackingLost: Boolean,
+        rightTurnTracked: Boolean = !trackingLost, leftTracked: Boolean = !trackingLost,
+    ) {
+        val snapshot = edges.consumeInto(frame, suppressActions = trackingLost)
+        val gap = frame.callbackGap
+        if (gap || trackingLost && !turnOnly) processor.resetTransientState(requireRelease = true)
+        // Pose and action callbacks have independent clocks. A sample can lose validity
+        // between scene updates, but only another callback can restore it.
+        turnOnly = trackingLost || turnOnly && !frame.newSample
+        leftSampleValid = leftTracked && (frame.newSample || leftSampleValid)
+        rightSampleValid = rightTurnTracked && (frame.newSample || rightSampleValid)
+        // Read the clock after the callback snapshot so a concurrent press cannot look future-dated.
+        processor.process(snapshot, frame.buttons, nowMs(), dt, leftUiBlocked, rightUiBlocked, frame,
+            rightTurnTracked = rightSampleValid, turnOnly = turnOnly, leftTracked = leftSampleValid)
+        // Let this sample establish neutral and retain fresh clicks, but pause scoring for the break.
+        if (gap) frame.timedOut = true
+    }
 }
 
 /** Pre-allocated mutable output frame from [DragonInputProcessor] (zero per-frame heap churn). */
 class ProcessedControllerFrame {
+    internal var buttons = 0
+    internal var callbackGap = false
+    internal var newSample = false
     var moveStrafe: Float = 0f
     var moveForward: Float = 0f
     var moveVertical: Float = 0f
@@ -145,8 +228,10 @@ class ProcessedControllerFrame {
     var pearlGripValue: Float = 0f
     var timedOut: Boolean = false
 
-    @Synchronized
     fun reset() {
+        buttons = 0
+        callbackGap = false
+        newSample = false
         moveStrafe = 0f
         moveForward = 0f
         moveVertical = 0f
@@ -182,9 +267,10 @@ class DragonInputProcessor(
     var turnMode: TurnMode = TurnMode.SNAP_30,
     var invertStickY: Boolean = false,
 ) {
-    private var snapArmed = true
     private var snapRepeatTimer = 0f
+    private var needsTurnCenter = false
 
+    private var roarArmed = true
     private var roarCharging = false
     private var roarChargeValue = 0f
     private var roarHoldSec = 0f
@@ -195,14 +281,15 @@ class DragonInputProcessor(
 
     private var pearlEngaged = false
 
-    fun resetTransientState() {
-        snapArmed = true
+    fun resetTransientState(requireRelease: Boolean = false) {
+        roarArmed = !requireRelease
+        needsTurnCenter = requireRelease
         snapRepeatTimer = 0f
         roarCharging = false
         roarChargeValue = 0f
         roarHoldSec = 0f
         roarCooldown = 0f
-        thunderArmed = true
+        thunderArmed = !requireRelease
         thunderCooldown = 0f
         pearlEngaged = false
     }
@@ -215,6 +302,9 @@ class DragonInputProcessor(
         leftUiBlocked: Boolean,
         rightUiBlocked: Boolean,
         out: ProcessedControllerFrame,
+        rightTurnTracked: Boolean = true,
+        turnOnly: Boolean = false,
+        leftTracked: Boolean = true,
     ) {
         out.reset()
         val safeDt = if (dt.isFinite()) clamp(dt, 0f, 0.1f) else 0f
@@ -222,29 +312,27 @@ class DragonInputProcessor(
         if (roarCooldown > 0f) roarCooldown = (roarCooldown - safeDt).coerceAtLeast(0f)
         if (thunderCooldown > 0f) thunderCooldown = (thunderCooldown - safeDt).coerceAtLeast(0f)
 
-        // Always honor latched discrete button presses (even on brief packet boundary)
-        if ((latchedBits and ButtonLatchBits.A) != 0) out.togglePlay = true
-        if ((latchedBits and ButtonLatchBits.B) != 0) out.cycleViewpoint = true
-        if ((latchedBits and ButtonLatchBits.X) != 0) out.nextChapter = true
-        if ((latchedBits and ButtonLatchBits.Y) != 0) out.togglePanel = true
-        if ((latchedBits and (ButtonLatchBits.L_STICK or ButtonLatchBits.R_STICK)) != 0) out.recenter = true
-
-        // Controller sleep / disconnect guard: zero all continuous axes & reset hold states
-        if (snapshot == null || (nowMs - snapshot.timestampMs) > DISCONNECT_TIMEOUT_MS) {
+        // Discard stale edges with the sample. A held trigger must return to neutral after reconnect.
+        if (snapshot == null || nowMs - snapshot.timestampMs !in 0..DISCONNECT_TIMEOUT_MS) {
+            resetTransientState(requireRelease = true)
             out.timedOut = true
-            snapArmed = true
-            snapRepeatTimer = 0f
-            roarCharging = false
-            roarChargeValue = 0f
-            roarHoldSec = 0f
-            thunderArmed = true
-            pearlEngaged = false
+            return
+        }
+        val r = if (rightTurnTracked) snapshot.right else IDLE_HAND
+        processTurn(r, rightTurnTracked, safeDt, out)
+        if (turnOnly) {
+            out.timedOut = true
             return
         }
 
+        out.togglePlay = latchedBits and ButtonLatchBits.A != 0
+        out.cycleViewpoint = latchedBits and ButtonLatchBits.B != 0
+        out.nextChapter = latchedBits and ButtonLatchBits.X != 0
+        out.togglePanel = latchedBits and ButtonLatchBits.Y != 0
+        out.recenter = latchedBits and (ButtonLatchBits.L_STICK or ButtonLatchBits.R_STICK) != 0
+
         val ySign = if (invertStickY) -1f else 1f
-        val l = snapshot.left
-        val r = snapshot.right
+        val l = if (leftTracked) snapshot.left else IDLE_HAND
 
         // ---- 1) Left stick: 6DoF horizontal flight with radial deadzone + exponential curve ----
         val lRawX = sanitizeAxis(l.stickX)
@@ -256,44 +344,10 @@ class DragonInputProcessor(
             out.moveForward = (lRawY / lMag) * curved
         }
 
-        // ---- 2) Right stick: turn (X) & altitude (Y) with dominant-axis anti-crosstalk ----
-        var rRawX = sanitizeAxis(r.stickX)
-        var rRawY = sanitizeAxis(r.stickY) * ySign
-        if (abs(rRawX) > AXIS_LOCK_PRIMARY && abs(rRawY) < AXIS_LOCK_SUPPRESS) rRawY = 0f
-        if (abs(rRawY) > AXIS_LOCK_PRIMARY && abs(rRawX) < AXIS_LOCK_SUPPRESS) rRawX = 0f
-
-        val rY = applyAxisCurve(rRawY)
-        out.moveVertical = rY
-
-        when (turnMode) {
-            TurnMode.SNAP_30 -> {
-                val ax = abs(rRawX)
-                if (ax < SNAP_RELEASE) {
-                    snapArmed = true
-                    snapRepeatTimer = 0f
-                } else if (ax >= SNAP_TRIGGER) {
-                    val dir = if (rRawX > 0f) 1 else -1
-                    if (snapArmed) {
-                        snapArmed = false
-                        snapRepeatTimer = SNAP_REPEAT_SEC
-                        out.snapTurnDir = dir
-                        out.snapTurnDeltaRad = dir * SNAP_STEP_RAD
-                    } else {
-                        snapRepeatTimer -= safeDt
-                        if (snapRepeatTimer <= 0f) {
-                            snapRepeatTimer = SNAP_REPEAT_SEC
-                            out.snapTurnDir = dir
-                            out.snapTurnDeltaRad = dir * SNAP_STEP_RAD
-                        }
-                    }
-                }
-            }
-            TurnMode.SMOOTH -> {
-                snapArmed = true
-                snapRepeatTimer = 0f
-                out.smoothTurnInput = applyAxisCurve(rRawX)
-            }
-        }
+        // ---- 2) Right stick altitude, isolated from horizontal turns ----
+        val vertical = sanitizeAxis(r.stickY) * ySign
+        if (abs(sanitizeAxis(r.stickX)) <= AXIS_LOCK_PRIMARY || abs(vertical) >= AXIS_LOCK_SUPPRESS)
+            out.moveVertical = applyAxisCurve(vertical)
 
         // ---- 3) Left grip: smooth wind-flight boost ----
         val lGrip = if (l.gripPressed) maxOf(sanitizeUnit(l.gripValue), 0.85f) else sanitizeUnit(l.gripValue)
@@ -310,71 +364,81 @@ class DragonInputProcessor(
         out.pearlGripValue = if (pearlEngaged) rGrip else 0f
 
         // ---- 5) Right trigger: Analog Dragon Roar (UI-ray isolated, supports quick-pull & full-charge) ----
-        val rTrig = if (r.triggerPressed) maxOf(sanitizeUnit(r.triggerValue), 0.90f) else sanitizeUnit(r.triggerValue)
+        val rTrig = r.pull()
         val rTrigLatched = (latchedBits and ButtonLatchBits.R_TRIGGER) != 0
-        if (rightUiBlocked) {
+        // An unavailable hand cannot release a charged spell or re-arm a held trigger.
+        val released = rightTurnTracked && rTrig <= TRIGGER_RELEASE_FIRE
+        // A release ends the previous pull. With the pearl a new pull may charge
+        // immediately, but neither a release nor an automatic shot can fire in cooldown.
+        val cooldownBlocks = roarCooldown > 0f && (!pearlEngaged || released)
+        if (!rightTurnTracked || rightUiBlocked || cooldownBlocks || !roarArmed) {
             roarCharging = false
             roarChargeValue = 0f
             roarHoldSec = 0f
-        } else if (roarCooldown <= 0f) {
-            if (!roarCharging) {
-                if (rTrig >= TRIGGER_CHARGE_START) {
-                    roarCharging = true
-                    roarHoldSec = safeDt
-                    roarChargeValue = clamp((rTrig - TRIGGER_CHARGE_START) * 0.45f, 0f, 1f)
-                    // Fast deep pull fires an immediate crisp roar
-                    if (rTrig >= TRIGGER_QUICK_FIRE && rTrigLatched) {
-                        fireRoar(power = 0.90f, out = out)
-                    }
-                } else if (rTrigLatched) {
-                    // Ultra-quick pull completed between two rendered frames
-                    fireRoar(power = 0.85f, out = out)
-                }
-            } else {
-                roarHoldSec += safeDt
-                roarChargeValue = clamp(
-                    roarChargeValue + (safeDt / ROAR_CHARGE_TIME) * (0.45f + 0.55f * rTrig),
-                    0f,
-                    1f,
-                )
-                if (rTrig >= TRIGGER_QUICK_FIRE && roarHoldSec < ROAR_QUICK_WINDOW) {
-                    fireRoar(power = 0.92f, out = out)
-                } else if (roarChargeValue >= 1.0f) {
-                    fireRoar(power = 1.32f, out = out)
-                } else if (rTrig < TRIGGER_RELEASE_FIRE) {
-                    val pwr = if (roarHoldSec >= ROAR_QUICK_WINDOW) {
-                        lerp(0.82f, 1.30f, roarChargeValue)
-                    } else {
-                        0.85f
-                    }
-                    fireRoar(power = pwr, out = out)
-                }
+            roarArmed = released
+        } else if (roarCharging && released) {
+            val power = if (roarHoldSec < ROAR_QUICK_WINDOW) 0.85f else lerp(0.82f, 1.30f, roarChargeValue)
+            fireRoar(power, out)
+        } else if (rTrigLatched && released) {
+            // Entire deep pull completed between render frames.
+            fireRoar(0.85f, out)
+        } else if (rTrig >= TRIGGER_CHARGE_START || roarCharging || rTrigLatched) {
+            roarCharging = true
+            roarHoldSec += safeDt
+            if (rTrig >= TRIGGER_CHARGE_START) {
+                roarChargeValue = clamp(roarChargeValue + safeDt / ROAR_CHARGE_TIME * (0.45f + 0.55f * rTrig))
             }
-        } else if (rTrig < TRIGGER_CHARGE_START) {
-            roarCharging = false
-            roarChargeValue = 0f
-            roarHoldSec = 0f
+            // With a pearl, even a fast deep pull can be held to charge.
+            if (!pearlEngaged && rTrig >= TRIGGER_QUICK_FIRE && roarHoldSec < ROAR_QUICK_WINDOW) {
+                fireRoar(0.90f, out)
+            } else if (!pearlEngaged && roarChargeValue >= 1f) {
+                fireRoar(1.32f, out)
+            }
         }
+        if (released) roarArmed = true
         out.roarChargeLevel = if (roarCharging) roarChargeValue else 0f
 
         // ---- 6) Left trigger: Heavenly Thunder / Frost-Fire Resonance (UI-ray isolated + Schmitt hysteresis) ----
-        val lTrig = if (l.triggerPressed) maxOf(sanitizeUnit(l.triggerValue), 0.90f) else sanitizeUnit(l.triggerValue)
+        val lTrig = l.pull()
         val lTrigLatched = (latchedBits and ButtonLatchBits.L_TRIGGER) != 0
-        if (leftUiBlocked) {
-            if (lTrig < THUNDER_LOW) thunderArmed = true
-        } else {
-            if (!thunderArmed && lTrig < THUNDER_LOW) {
-                thunderArmed = true
-            }
-            if (thunderCooldown <= 0f && ((thunderArmed && lTrig >= THUNDER_HIGH) || lTrigLatched)) {
-                thunderArmed = false
-                thunderCooldown = THUNDER_COOLDOWN_SEC
-                out.thunderFired = true
+        if (leftTracked && thunderArmed && !leftUiBlocked && thunderCooldown <= 0f && (lTrig >= THUNDER_HIGH || lTrigLatched)) {
+            thunderCooldown = THUNDER_COOLDOWN_SEC
+            out.thunderFired = true
+        }
+        if (lTrig >= THUNDER_HIGH || lTrigLatched || leftUiBlocked) thunderArmed = false
+        if (lTrig < THUNDER_LOW) thunderArmed = leftTracked
+    }
+
+    private fun processTurn(r: ControllerHandSnapshot, tracked: Boolean, dt: Float, out: ProcessedControllerFrame) {
+        // Only a real, tracked horizontal sample can release a held turn after an interruption.
+        if (!tracked || !r.stickX.isFinite()) {
+            needsTurnCenter = true
+            return
+        }
+        val x = sanitizeAxis(r.stickX)
+        if (needsTurnCenter) {
+            if (abs(x) >= SNAP_RELEASE || turnMode == TurnMode.SMOOTH && abs(x) > STICK_DEADZONE) return
+            needsTurnCenter = false
+            snapRepeatTimer = 0f
+        }
+        if (turnMode == TurnMode.SMOOTH) {
+            snapRepeatTimer = 0f
+            if (abs(sanitizeAxis(r.stickY)) <= AXIS_LOCK_PRIMARY || abs(x) >= AXIS_LOCK_SUPPRESS)
+                out.smoothTurnInput = applyAxisCurve(x)
+        } else if (abs(x) < SNAP_RELEASE) {
+            snapRepeatTimer = 0f
+        } else if (abs(x) >= SNAP_TRIGGER) {
+            snapRepeatTimer -= dt
+            if (snapRepeatTimer <= 0f) {
+                snapRepeatTimer = SNAP_REPEAT_SEC
+                out.snapTurnDir = if (x > 0f) 1 else -1
+                out.snapTurnDeltaRad = out.snapTurnDir * SNAP_STEP_RAD
             }
         }
     }
 
     private fun fireRoar(power: Float, out: ProcessedControllerFrame) {
+        roarArmed = false
         out.roarFiredPower = clamp(power, 0.75f, 1.35f)
         roarCharging = false
         roarChargeValue = 0f
@@ -386,6 +450,7 @@ class DragonInputProcessor(
     private fun sanitizeUnit(v: Float): Float = if (v.isFinite()) clamp(v, 0f, 1f) else 0f
 
     companion object {
+        private val IDLE_HAND = ControllerHandSnapshot()
         const val STICK_DEADZONE = 0.14f
         const val STICK_CURVE_EXP = 1.35f
         const val AXIS_LOCK_PRIMARY = 0.48f
@@ -396,9 +461,9 @@ class DragonInputProcessor(
         const val SNAP_REPEAT_SEC = 0.38f
         val SNAP_STEP_RAD: Float = 30f * DEG2RAD
 
-        const val TRIGGER_CHARGE_START = 0.18f
+        const val TRIGGER_CHARGE_START = 0.42f
         const val TRIGGER_QUICK_FIRE = 0.80f
-        const val TRIGGER_RELEASE_FIRE = 0.34f
+        const val TRIGGER_RELEASE_FIRE = 0.18f
         const val ROAR_CHARGE_TIME = 0.85f
         const val ROAR_QUICK_WINDOW = 0.22f
         const val ROAR_COOLDOWN_SEC = 1.15f

@@ -5,11 +5,13 @@ import com.riba2534.oilpaint3d.oil.Quat
 import com.riba2534.oilpaint3d.oil.Rgb
 import com.riba2534.oilpaint3d.oil.Vec3
 import com.riba2534.oilpaint3d.oil.clamp01
+import com.riba2534.oilpaint3d.oil.lerp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Zero-boxing primitive-array 3D mesh & brushstroke builder.
@@ -54,6 +56,83 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     var maxZ = Float.NEGATIVE_INFINITY
         private set
 
+    // Static archives already use the SDK layout. Dynamic builders keep one scratch array.
+    var parts: List<StrokeMeshBuilder> = emptyList()
+        internal set
+    var bakedVertices: ByteArray? = null
+        private set
+    private var scratch = FloatArray(0)
+
+    // The SDK only uploads vertex data after creation. Freeze initial bounds
+    // and topology and write directly to the interleaved buffer on rewrites.
+    private var streamingCount = 0
+    private var dirtyFloats = 0
+    internal fun streamVertices() {
+        check(vertexCount > 0 && bakedVertices == null)
+        packedVertices()
+        streamingCount = vertexCount
+        dirtyFloats = vertexCount * 12
+    }
+
+    private object Transfer {
+        // Dense enough for sub-8-bit interpolation error even at dark values.
+        val samples = FloatArray(4097) { OilColor.srgbToLinear(it / 2048f) }
+        fun linear(c: Float): Float {
+            if (c <= 0f) return 0f
+            if (c >= 2f) return OilColor.srgbToLinear(c)
+            val u = c * 2048f
+            val i = u.toInt()
+            return samples[i] + (samples[i + 1] - samples[i]) * (u - i)
+        }
+    }
+
+    fun packedVertices(): FloatArray {
+        if (streamingCount != 0) {
+            check(vertexCount == streamingCount)
+            return scratch
+        }
+        val n = vertexCount * 12
+        if (scratch.size < n) scratch = FloatArray(n)
+        val dst = scratch
+        var j = 0
+        for (i in 0 until vertexCount) {
+            val p = i * 3
+            val c = i * 4
+            dst[j++] = pos[p]; dst[j++] = pos[p + 1]; dst[j++] = pos[p + 2]
+            dst[j++] = nrm[p]; dst[j++] = nrm[p + 1]; dst[j++] = nrm[p + 2]
+            dst[j++] = uv[i * 2]; dst[j++] = uv[i * 2 + 1]
+            dst[j++] = col[c]; dst[j++] = col[c + 1]; dst[j++] = col[c + 2]; dst[j++] = col[c + 3]
+        }
+        return dst
+    }
+
+    /** Keep the original index layout in all meshes. Compact only after
+     * culling, never truncate, and collapse any unused tail to zero area. */
+    internal fun finishQuads(compact: Array<StrokeMeshBuilder>): StrokeMeshBuilder {
+        check(streamingCount > 0 && vertexCount % 4 == 0)
+        val dst = compact.firstOrNull { vertexCount <= it.streamingCount } ?: this
+        check(vertexCount <= dst.streamingCount)
+        val written = vertexCount * 12
+        if (dst !== this) {
+            scratch.copyInto(dst.scratch, endIndex = written)
+            // This builder is also a staging area. A later, larger tier can
+            // expose its prefix even if the full mesh was hidden meanwhile.
+            dirtyFloats = max(dirtyFloats, written)
+        }
+        if (written < dst.dirtyFloats) dst.scratch.fill(0f, written, dst.dirtyFloats)
+        dst.dirtyFloats = written
+        dst.vertexCount = dst.streamingCount
+        dst.indexCount = dst.streamingCount / 4 * 6
+        return dst
+    }
+
+    internal fun loadStatic(vertices: ByteArray, triangles: IntArray) {
+        bakedVertices = vertices
+        vertexCount = vertices.size / 48
+        indices = triangles
+        indexCount = triangles.size
+    }
+
     private fun ensureVerts(extra: Int) {
         val need = vertexCount + extra
         if (need <= vertCap) return
@@ -75,6 +154,62 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         idxCap = newCap
     }
 
+    // Single writer, like scratch. Scene preparation and live updates on distinct
+    // builders must never share a mutable foot position or pair of pigments.
+    private var ray: RayDab? = null
+    internal fun rayDab(): RayDab = ray ?: RayDab().also { ray = it }
+
+    internal class RayDab {
+        var x = 0f
+        var y = 0f
+        var z = 0f
+        val colors = FloatArray(6)
+    }
+
+    /** Base-pinned, upright glow stroke. Retain the atlas cell of the original
+     * seed even when indoor culling moves this quad into a different slot. */
+    internal fun addRay(dab: RayDab, alongX: Float, alongY: Float, width: Float, length: Float, cell: Int) {
+        val x = dab.x + 0f // Same base offset as adding Vec3(0, dy, 0), including signed zero.
+        val y = dab.y
+        val z = dab.z + 0f
+        val dist = sqrt(x * x + y * y + z * z)
+        val valid = dist > 1e-6f && dist.isFinite()
+        val nx = if (valid) -x / dist else 0f
+        val ny = if (valid) -y / dist else 1f
+        val nz = if (valid) -z / dist else 0f
+        val rx = alongY * nz - 0f * ny
+        val ry = 0f * nx - alongX * nz
+        val rz = alongX * ny - alongY * nx
+        val normSq = rx * rx + ry * ry + rz * rz
+        val side = sqrt(normSq)
+        val fallback = normSq < 1e-4f
+        val hw = width * .5f
+        val hl = length * .5f
+        val ax = if (fallback) hw else rx / side * hw
+        val ay = if (fallback) 0f else ry / side * hw
+        val az = if (fallback) 0f else rz / side * hw
+        val bx = alongX * hl
+        val by = alongY * hl
+        val cx = x + bx
+        val cy = y + by
+        val uv = BrushAtlas.uvForCell(cell)
+        val rgb = dab.colors
+        val r = rgb[0]
+        val g = rgb[1]
+        val b = rgb[2]
+        val r2 = rgb[3]
+        val g2 = rgb[4]
+        val b2 = rgb[5]
+        val start = vertexCount
+        addVertex(cx - ax - bx, cy - ay - by, z - az, nx, ny, nz, uv.u0, uv.v0, r, g, b)
+        addVertex(cx + ax - bx, cy + ay - by, z + az, nx, ny, nz, uv.u1, uv.v0,
+            lerp(r, r2, .45f), lerp(g, g2, .45f), lerp(b, b2, .45f))
+        addVertex(cx + ax + bx, cy + ay + by, z + az, nx, ny, nz, uv.u1, uv.v1, r2, g2, b2)
+        addVertex(cx - ax + bx, cy - ay + by, z - az, nx, ny, nz, uv.u0, uv.v1,
+            lerp(r, r2, .72f), lerp(g, g2, .72f), lerp(b, b2, .72f))
+        addQuadIndices(start, start + 1, start + 2, start + 3)
+    }
+
     /** Packs sRGB [Rgb] into an unpacked linear-space RGBA quadruplet (or raw linear when [alreadyLinear]=true). */
     fun addVertex(
         px: Float, py: Float, pz: Float,
@@ -83,23 +218,46 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         c: Rgb,
         a: Float = 1f,
         alreadyLinear: Boolean = false,
+    ): Int = addVertex(px, py, pz, nx, ny, nz, u, v, c.r, c.g, c.b, a, alreadyLinear)
+
+    private fun addVertex(
+        px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float,
+        u: Float, v: Float, red: Float, green: Float, blue: Float,
+        a: Float = 1f, alreadyLinear: Boolean = false,
     ): Int {
+        if (streamingCount != 0) {
+            val i = vertexCount++
+            var offset = i * 12
+            scratch[offset++] = px
+            scratch[offset++] = py
+            scratch[offset++] = pz
+            scratch[offset++] = nx
+            scratch[offset++] = ny
+            scratch[offset++] = nz
+            scratch[offset++] = u
+            scratch[offset++] = 1f - v
+            scratch[offset++] = if (alreadyLinear) max(0f, red) else Transfer.linear(red)
+            scratch[offset++] = if (alreadyLinear) max(0f, green) else Transfer.linear(green)
+            scratch[offset++] = if (alreadyLinear) max(0f, blue) else Transfer.linear(blue)
+            scratch[offset] = clamp01(a)
+            return i
+        }
         ensureVerts(1)
         val i = vertexCount++
         val p3 = i * 3
         pos[p3] = px; pos[p3 + 1] = py; pos[p3 + 2] = pz
         nrm[p3] = nx; nrm[p3 + 1] = ny; nrm[p3 + 2] = nz
         val u2 = i * 2
-        uv[u2] = u; uv[u2 + 1] = v
+        uv[u2] = u; uv[u2 + 1] = 1f - v // PICO Unlit samples from the lower left, bitmap rows start at the top.
         val c4 = i * 4
         if (alreadyLinear) {
-            col[c4] = max(0f, c.r)
-            col[c4 + 1] = max(0f, c.g)
-            col[c4 + 2] = max(0f, c.b)
+            col[c4] = max(0f, red)
+            col[c4 + 1] = max(0f, green)
+            col[c4 + 2] = max(0f, blue)
         } else {
-            col[c4] = OilColor.srgbToLinear(c.r)
-            col[c4 + 1] = OilColor.srgbToLinear(c.g)
-            col[c4 + 2] = OilColor.srgbToLinear(c.b)
+            col[c4] = OilColor.srgbToLinear(red)
+            col[c4 + 1] = OilColor.srgbToLinear(green)
+            col[c4 + 2] = OilColor.srgbToLinear(blue)
         }
         col[c4 + 3] = clamp01(a)
         if (px < minX) minX = px; if (px > maxX) maxX = px
@@ -116,6 +274,10 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     }
 
     fun addQuadIndices(i0: Int, i1: Int, i2: Int, i3: Int) {
+        if (streamingCount != 0) {
+            indexCount += 6
+            return
+        }
         ensureIndices(6)
         val k = indexCount
         indices[k] = i0; indices[k + 1] = i1; indices[k + 2] = i2
@@ -298,10 +460,11 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         center: Vec3,
         sx: Float, sy: Float, sz: Float,
         rotY: Float = 0f,
+        rotation: Quat? = null,
         colorFn: (world: Vec3, normal: Vec3) -> Rgb,
     ) {
         val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
-        val q = if (rotY != 0f) Quat.fromYaw(rotY) else Quat.IDENTITY
+        val q = rotation ?: if (rotY != 0f) Quat.fromYaw(rotY) else Quat.IDENTITY
         val faces = arrayOf(
             Pair(Vec3(0f, 0f, 1f), arrayOf(Vec3(-hx, -hy, hz), Vec3(hx, -hy, hz), Vec3(hx, hy, hz), Vec3(-hx, hy, hz))),
             Pair(Vec3(0f, 0f, -1f), arrayOf(Vec3(hx, -hy, -hz), Vec3(-hx, -hy, -hz), Vec3(-hx, hy, -hz), Vec3(hx, hy, -hz))),
@@ -330,6 +493,7 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         rings: Int,
         segments: Int,
         inward: Boolean = false,
+        deform: ((Vec3) -> Vec3)? = null,
         colorFn: (world: Vec3, normal: Vec3) -> Rgb = { _, _ -> Rgb(1f, 1f, 1f) },
     ) {
         val base = vertexCount
@@ -344,7 +508,8 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
                 val dx = cos(theta) * sp
                 val dy = cp
                 val dz = sin(theta) * sp
-                val wp = Vec3(center.x + dx * radius, center.y + dy * radius, center.z + dz * radius)
+                val wp = if (deform == null) Vec3(center.x + dx * radius, center.y + dy * radius, center.z + dz * radius)
+                    else center + deform(Vec3(dx, dy, dz)) * radius
                 val n = if (inward) Vec3(-dx, -dy, -dz) else Vec3(dx, dy, dz)
                 val c = colorFn(wp, n)
                 addVertex(wp.x, wp.y, wp.z, n.x, n.y, n.z, u, v, c)
@@ -389,6 +554,7 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     }
 
     fun clearForRewrite() {
+        dirtyFloats = max(dirtyFloats, vertexCount * 12)
         vertexCount = 0
         indexCount = 0
     }

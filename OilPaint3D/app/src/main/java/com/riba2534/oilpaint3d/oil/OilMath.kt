@@ -1,3 +1,5 @@
+// Includes the smooth minimum from Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
 import kotlin.math.PI
@@ -28,7 +30,7 @@ fun smoothstep(e0: Float, e1: Float, x: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-/** Polynomial smooth minimum ported 1:1 from aurora_main.js `ye(a, b, k)`. */
+/** Polynomial smooth minimum adapted from the night-scene terrain function. */
 fun smin(a: Float, b: Float, k: Float): Float {
     val h = clamp01(0.5f + 0.5f * (b - a) / k)
     return b + (a - b) * h - k * h * (1f - h)

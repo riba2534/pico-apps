@@ -32,7 +32,8 @@ vec4 sonarWavePush(vec3 wp, vec4 sPos, vec4 sMeta) {
     float d = length(dv);
     if (d < 0.05) return vec4(0.0);
     float band = max(sMeta.y, 1.0);
-    float crest = exp(-pow((d - sPos.w) / band, 2.0)) * sMeta.x;
+    float delta = (d - sPos.w) / band;
+    float crest = exp(-delta * delta) * sMeta.x;
     return vec4(crest, dv / d);
 }
 
@@ -73,8 +74,8 @@ void creatureVert(
         float zNorm = vcol.a; // 0 nose -> 1 fluke tips -> 1.28 trailing spirit ribbons
         float pecSpan = uv1.x; // 0 torso -> 1 pectoral wingtip
         float ex = clamp(mantaExcite, 0.0, 1.0);
-        float swimFreq = 0.92 + ex * 0.30;
-        float ph = uTime * swimFreq + mantaPhase;
+        // mantaPhase carries the CPU-integrated surge, avoiding jumps on hits.
+        float ph = uTime * 0.92 + mantaPhase;
         float tailAmp = 0.14 + 1.48 * pow(clamp(zNorm, 0.0, 1.32), 1.95);
         float bodyWave = sin(ph - zNorm * 4.4) * tailAmp * (1.0 + ex * 0.26);
         float headPitch = -0.18 * sin(ph) * (1.0 - ss(0.0, 0.36, zNorm));
@@ -112,8 +113,10 @@ void creatureVert(
         interactOff += (sw0.yzw * sw0.x + sw1.yzw * sw1.x) * (0.55 + 0.30 * h.x);
 
         vec3 l = lp * sz * (0.75 + 0.5 * h.z);
-        float tailFreq = 9.0 + waveBoost * 6.0;
-        l.z += sin(uTime * tailFreq + s * 50.0 + l.x * 5.0) * (0.22 + waveBoost * 0.08) * (0.25 * sz - l.x);
+        // Nearby schools gather into a tighter orbit when the hold awakens.
+        float reunion = sat(uSonar0Meta.w) * ss(70.0, 32.0, length(center.xz - vec2(53.0, 12.0)));
+        fishAnchor = mix(fishAnchor, center + (P - center) * 0.55 + off, reunion);
+        l.z += sin(uTime * 9.0 + waveBoost * 1.5 + s * 50.0 + l.x * 5.0) * (0.22 + waveBoost * 0.08) * (0.25 * sz - l.x);
         vec3 targetGarden = fishAnchor + interactOff + T * l.x + Up * l.y + S * l.z;
         vec3 dGarden = targetGarden - posO;
         outOffset = gardenToStageDir(dGarden, rootRot);

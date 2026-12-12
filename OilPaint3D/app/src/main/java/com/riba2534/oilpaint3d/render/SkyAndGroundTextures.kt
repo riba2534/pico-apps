@@ -1,8 +1,11 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.render
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import com.riba2534.oilpaint3d.oil.*
@@ -66,6 +69,29 @@ object SkyAndGroundTextures {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val rng = LcgRng(909L)
 
+        // Taper the loaded heel, pull out a dry tuft, then catch the raised
+        // edge with a cooler stroke. Reuse one path through the entire dome.
+        val tuft = Path()
+        fun pull(length: Float, breadth: Float, bend: Float, shade: Int, edge: Int) {
+            val l = length * .5f
+            val b = breadth * .5f
+            tuft.rewind()
+            tuft.moveTo(-l, -.4f * b)
+            tuft.quadTo(-l * .82f, -b, -l * .64f, -b)
+            tuft.quadTo(.32f * l, bend - b, l, -b * .18f)
+            tuft.lineTo(.69f * l, 0f)
+            tuft.lineTo(.92f * l, b * .44f)
+            tuft.quadTo(.18f * l, bend + b, -.69f * l, .77f * b)
+            tuft.close()
+            paint.color = shade
+            canvas.drawPath(tuft, paint)
+            paint.color = edge
+            tuft.rewind()
+            tuft.moveTo(-.92f * l, -.54f * b)
+            tuft.quadTo(-.3f * l, bend - b * 1.06f, .83f * l, -.37f * b)
+            tuft.quadTo(-.25f * l, bend - b * .49f, -.92f * l, -.54f * b)
+            canvas.drawPath(tuft, paint)
+        }
         repeat(5200) { idx ->
             val u = rng.nextFloat()
             val ny = -0.05f + rng.nextFloat().pow(1.30f) * 1.03f
@@ -82,20 +108,17 @@ object SkyAndGroundTextures {
             val cEdge = OilColor.varnish((c1 * 1.65f + Rgb(0.032f, 0.088f, 0.095f)).clamp01Rgb())
 
             val poleStretch = minOf(2.6f, 1f / max(0.30f, rH))
-            val len = (80f + 185f * rng.nextFloat()) * poleStretch
-            val thick = 18f + 34f * rng.nextFloat()
-            val tilt = sin(theta * 2f + ny * 4f) * 11f + (rng.nextFloat() - 0.5f) * 16f
-
-            canvas.save()
-            canvas.translate(cx, cy)
-            canvas.rotate(tilt)
-            paint.color = (c1 * 0.58f).toArgb(0.78f)
-            canvas.drawRoundRect(-len * 0.5f + 2f, -thick * 0.5f + 3f, len * 0.5f + 2f, thick * 0.5f + 3f, thick * 0.40f, thick * 0.40f, paint)
-            paint.color = c1.toArgb(0.90f)
-            canvas.drawRoundRect(-len * 0.5f, -thick * 0.5f, len * 0.5f, thick * 0.5f, thick * 0.40f, thick * 0.40f, paint)
-            paint.color = cEdge.toArgb(0.58f)
-            canvas.drawRoundRect(-len * 0.46f, -thick * 0.48f, len * 0.45f, -thick * 0.14f, thick * 0.22f, thick * 0.22f, paint)
-            canvas.restore()
+            val len = (49f + 146f * rng.nextFloat()) * poleStretch
+            val thick = 15f + 30f * rng.nextFloat()
+            val tilt = sin(theta * 4f + ny * 5f) * 18f + (rng.nextFloat() - .5f) * 26f
+            val dx = if (cx < len) width else if (cx > width - len) -width else 0
+            for (copy in 0..if (dx == 0) 0 else 1) {
+                canvas.save()
+                canvas.translate(cx + copy * dx, cy)
+                canvas.rotate(tilt)
+                pull(len, thick, (r4.w - .42f) * thick, c1.toArgb(.68f), cEdge.toArgb(.38f))
+                canvas.restore()
+            }
         }
 
         // Van Gogh "Starry Night" concentric swirling impasto nebula vortices arching behind the aurora!
@@ -131,10 +154,8 @@ object SkyAndGroundTextures {
                     canvas.save()
                     canvas.translate(px, py)
                     canvas.rotate(deg)
-                    paint.color = cPaint.toArgb(0.66f * (1f - rf * 0.25f))
-                    canvas.drawRoundRect(-dashLen * 0.5f, -dashW * 0.5f, dashLen * 0.5f, dashW * 0.5f, dashW * 0.45f, dashW * 0.45f, paint)
-                    paint.color = cCrest.toArgb(0.44f * (1f - rf * 0.28f))
-                    canvas.drawRoundRect(-dashLen * 0.42f, -dashW * 0.42f, dashLen * 0.42f, -dashW * 0.08f, dashW * 0.25f, dashW * 0.25f, paint)
+                    pull(dashLen, dashW, dashW * -.36f, cPaint.toArgb(.60f * (1f - rf * .25f)),
+                        cCrest.toArgb(.41f * (1f - rf * .28f)))
                     canvas.restore()
                 }
             }
@@ -151,7 +172,7 @@ object SkyAndGroundTextures {
             val warm = rng.nextFloat() > 0.74f
             val tint = if (warm) Rgb(1.0f, 0.91f, 0.70f) else Rgb(0.74f, 0.90f, 1.0f)
             val bright = (0.48f + 0.78f * big) * smoothstep(0.03f, 0.22f, ny)
-            val rad = 1.2f + 3.4f * big
+            val rad = .93f + 2.3f * big
             paint.shader = null
             paint.color = (tint * bright).toArgb(0.96f)
             canvas.drawCircle(cx, cy, rad, paint)
@@ -174,18 +195,18 @@ object SkyAndGroundTextures {
             paint.shader = null
             // Two concentric hand-painted brushstroke rings around each hero star
             for (ring in 1..2) {
-                val rRing = 18f + ring * 18f
+                val rRing = 13f + ring * 13f + 3f * sin(idx * 4f)
                 val nDash = 10 + ring * 4
                 for (d in 0 until nDash) {
                     val a = (d.toFloat() / nDash) * TAU + ring * 0.35f
-                    val dx = sx + cos(a) * rRing
+                    val dx = sx + cos(a) * (rRing + 2f * sin(3f * a))
                     val dy = sy + sin(a) * rRing
                     val deg = a * 180f / PI.toFloat() + 90f
                     canvas.save()
                     canvas.translate(dx, dy)
                     canvas.rotate(deg)
                     paint.color = (goldCore * (0.85f - ring * 0.18f)).toArgb(0.52f)
-                    canvas.drawRoundRect(-11f, -3.5f, 11f, 3.5f, 3f, 3f, paint)
+                    pull(16f + 4f * sin(d * 1.2f), 5f, -1f, paint.color, goldCore.toArgb(.25f))
                     canvas.restore()
                 }
             }
@@ -304,126 +325,4 @@ object SkyAndGroundTextures {
         bmp
     }
 
-    /** Multi-core 1024x1024 Aurora snow/rock underpainting with moon shadows, lantern pool & cabin wedges (~95ms). */
-    suspend fun auroraTerrainUnderpainting(terrain: AuroraTerrain, size: Int = 1024): Bitmap = coroutineScope {
-        val pixels = IntArray(size * size)
-        val noise = NoiseTable.shared
-        val moon = Atmosphere.AURORA.sunDir
-        val lampPos = Vec3(terrain.spawn.x + 0.55f, terrain.spawn.y + 1.05f, terrain.spawn.z - 0.2f)
-        val eyeRef = Vec3(terrain.spawn.x, terrain.spawn.y + 2.2f, terrain.spawn.z + 5.2f)
-        val focusY = terrain.spawn.y
-        val ext = terrain.extent
-        val slices = 8
-
-        (0 until slices).map { s ->
-            async(Dispatchers.Default) {
-                val y0 = s * size / slices
-                val y1 = (s + 1) * size / slices
-                for (iy in y0 until y1) {
-                    val z = -ext + (iy + 0.5f) / size * 2f * ext
-                    val rowOff = iy * size
-                    for (ix in 0 until size) {
-                        val x = -ext + (ix + 0.5f) / size * 2f * ext
-                        val y = terrain.heightAt(x, z)
-                        if (y < -2f) {
-                            pixels[rowOff + ix] = OilColor.varnish(Rgb(0.012f, 0.055f, 0.085f)).toArgb()
-                            continue
-                        }
-                        val nrm = terrain.normalAt(x, z)
-                        val rock = terrain.rockAt(x, z)
-                        val nR = noise.r(x / 3.1f, z / 3.1f)
-                        val nB = noise.b(x / 3.1f, z / 3.1f)
-                        val nA = noise.a(x / 3.1f, z / 3.1f)
-                        val wide = noise.b(x / 37f, z / 37f)
-
-                        val moonLit = terrain.woodSunAt(x, y, z) * clamp01(nrm.dot(moon) * 1.4f + 0.06f)
-                        val aurPatch = noise.r(x / 900f, z / 900f)
-                        val aur = clamp(1.1f * smoothstep(0.2f, 0.75f, aurPatch) * max(nrm.y, 0f), 0f, 0.85f)
-
-                        val snow = OilColor.snowPaint(moonLit, wide, aur, wide) * 0.90f
-                        // Keep rocky mountain faces & the towering cliff behind the cabin deep velvety midnight-indigo!
-                        val rockCol = OilColor.rockPaint(moonLit, nB, wide) * 0.36f
-                        val steepRock = smoothstep(0.86f, 0.68f, nrm.y)
-                        val behindCabin = smoothstep(terrain.cabin.z - 2f, terrain.cabin.z - 12f, z) * smoothstep(220f, 232f, y)
-                        val isRock = clamp01(max(max(if (rock + (nA - 0.5f) * 0.3f >= 0.48f) 1f else 0f, steepRock * 0.90f), behindCabin))
-                        var c = snow.mix(rockCol, isRock)
-                        val own = Rgb(0.88f, 0.88f, 0.88f).mix(Rgb(0.38f, 0.38f, 0.40f), isRock)
-                        val world = Vec3(x, y, z)
-                        c = OilColor.lampOn(c, own, world, nrm, lampPos, 1.15f, terrain.warmOpenings)
-                        // Pick nearer reference (spawn or cabin) so cabin plateau & cliff never bleach into distance haze
-                        val dSpawn = (world - eyeRef).lengthSq()
-                        val cabinEye = Vec3(terrain.cabin.x, terrain.cabin.y + 2f, terrain.cabin.z + 10f)
-                        val ref = if ((world - cabinEye).lengthSq() < dSpawn) cabinEye else eyeRef
-                        c = OilColor.hazed(c, world, ref, focusY, Atmosphere.AURORA)
-                        val wv = linenWeave(ix.toFloat(), iy.toFloat())
-                        c = OilColor.varnish(c * (0.94f + 0.12f * nR + wv * 0.025f))
-                        pixels[rowOff + ix] = c.toArgb()
-                    }
-                }
-            }
-        }.awaitAll()
-
-        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, size, 0, 0, size, size)
-        }
-    }
-
-    /** Multi-core 1024x1024 Autumn dappled sunbeam & plum-shadow underpainting (~85ms). */
-    suspend fun autumnTerrainUnderpainting(terrain: AutumnTerrain, size: Int = 1024): Bitmap = coroutineScope {
-        val pixels = IntArray(size * size)
-        val noise = NoiseTable.shared
-        val ext = terrain.extent
-        val slices = 8
-
-        (0 until slices).map { s ->
-            async(Dispatchers.Default) {
-                val y0 = s * size / slices
-                val y1 = (s + 1) * size / slices
-                for (iy in y0 until y1) {
-                    val z = -ext + (iy + 0.5f) / size * 2f * ext
-                    val rowOff = iy * size
-                    for (ix in 0 until size) {
-                        val x = -ext + (ix + 0.5f) / size * 2f * ext
-                        val land = terrain.landAt(x, z)
-                        val nR = noise.r(x / 2.3f, z / 2.3f)
-                        val nG = noise.g(x / 2.3f, z / 2.3f)
-                        val sqX = floor(x / 0.35f + (nR - 0.5f) * 1.8f) * 0.35f
-                        val sqZ = floor(z / 0.35f + (nG - 0.5f) * 1.8f) * 0.35f
-                        val lit = terrain.woodSunAt(sqX, terrain.heightAt(sqX, sqZ) + 0.2f, sqZ)
-
-                        // Deep velvety plum-burgundy shadows contrasting dramatically with blazing sunlit amber!
-                        var c = Rgb(0.22f, 0.11f, 0.14f).mix(Rgb(0.88f, 0.58f, 0.14f), lit)
-                        val wayCol = Rgb(0.18f, 0.14f, 0.19f).mix(Rgb(0.72f, 0.54f, 0.32f), lit)
-                        c = c.mix(wayCol, land.x)
-                        val clearCol = Rgb(0.22f, 0.17f, 0.16f).mix(Rgb(0.92f, 0.72f, 0.22f), lit)
-                        c = c.mix(clearCol, land.y * 0.65f)
-                        // Golden-amber reflective streambed & lush emerald mossy banks along the meandering brook!
-                        val dStream = terrain.streamDistAt(x, z)
-                        if (dStream < AutumnTerrain.STREAM_HALF_W + 2.4f) {
-                            val bankMask = smoothstep(AutumnTerrain.STREAM_HALF_W + 2.4f, AutumnTerrain.STREAM_HALF_W + 0.1f, dStream)
-                            val mossCol = Rgb(0.10f, 0.24f, 0.12f).mix(Rgb(0.32f, 0.54f, 0.18f), lit)
-                            c = c.mix(mossCol, bankMask * 0.62f)
-                            val waterMask = smoothstep(AutumnTerrain.STREAM_HALF_W + 0.35f, AutumnTerrain.STREAM_HALF_W - 0.55f, dStream)
-                            val bedCol = Rgb(0.08f, 0.18f, 0.24f).mix(Rgb(0.56f, 0.42f, 0.18f), lit * 0.85f)
-                            c = c.mix(bedCol, waterMask * 0.90f)
-                        }
-                        val macro = 0.80f + 0.30f * noise.r(x / 9f, z / 9f)
-                        val wv = linenWeave(ix.toFloat(), iy.toFloat())
-                        c = OilColor.varnish(c * (macro + wv * 0.028f))
-                        pixels[rowOff + ix] = c.toArgb()
-                    }
-                }
-            }
-        }.awaitAll()
-
-        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, size, 0, 0, size, size)
-        }
-    }
-
-    private fun linenWeave(x: Float, y: Float): Float {
-        val qx = x / 2.6f
-        val qy = y / 2.6f
-        return sin(qx * PI.toFloat()) * sin(qy * PI.toFloat() + floor(qx) * PI.toFloat())
-    }
 }

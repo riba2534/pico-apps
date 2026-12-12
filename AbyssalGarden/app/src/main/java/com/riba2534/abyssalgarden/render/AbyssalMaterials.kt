@@ -1,5 +1,6 @@
 package com.riba2534.abyssalgarden.render
 
+import com.riba2534.abyssalgarden.DEBUG_DIAGNOSTICS
 import android.util.Log
 import com.pico.spatial.core.ecs.LoadType
 import com.pico.spatial.core.ecs.resource.AssetBundle
@@ -65,13 +66,10 @@ class AbyssalMaterials private constructor(
         add(godRaysMat)
         add(bubblesMat)
         add(particlesMat)
-        add(handWispLeftMat)
-        add(handWispRightMat)
-        add(torchConeMat)
-        addAll(sonarShellMats)
     }
 
-    private val allPoseMaterials: List<ShaderGraphMaterial> = allTimeMaterials + skyMat
+    private val allPoseMaterials: List<ShaderGraphMaterial> = allTimeMaterials + skyMat +
+        listOf(handWispLeftMat, handWispRightMat, torchConeMat) + sonarShellMats
 
     private val litWorldMaterials: List<ShaderGraphMaterial> = buildList {
         add(solidTerrainMat)
@@ -85,10 +83,33 @@ class AbyssalMaterials private constructor(
 
     private val handAwareMaterials: List<ShaderGraphMaterial> = litWorldMaterials + jellyMat
 
-    fun updateFrameUniforms(timeSec: Float, rootPos: Vector4, rootRot: Vector4) {
+    private var previousRoot: Vector4? = null
+    private var previousRot: Vector4? = null
+    private val previous = arrayOfNulls<Vector4>(9)
+    private val previousExcite = FloatArray(mantaMats.size + 1) { Float.NaN }
+    private fun Vector4.same(v: Vector4?) =
+        v != null && x == v.x && y == v.y && z == v.z && w == v.w
+
+    private fun changed(i: Int, value: Vector4): Boolean {
+        if (value.same(previous[i])) return false
+        previous[i] = value
+        return true
+    }
+
+    fun updateFrameUniforms(timeSec: Float, rootPos: Vector4, rootRot: Vector4, left: Boolean,
+        right: Boolean, torch: Boolean, shellMask: Int) {
+        if (left) handWispLeftMat.setParameter("uTime", timeSec)
+        if (right) handWispRightMat.setParameter("uTime", timeSec)
+        if (torch) torchConeMat.setParameter("uTime", timeSec)
+        for (i in sonarShellMats.indices) if ((shellMask and (1 shl i)) != 0) {
+            sonarShellMats[i].setParameter("uTime", timeSec)
+        }
         for (mat in allTimeMaterials) {
             mat.setParameter("uTime", timeSec)
         }
+        if (rootPos.same(previousRoot) && rootRot.same(previousRot)) return
+        previousRoot = rootPos
+        previousRot = rootRot
         for (mat in allPoseMaterials) {
             mat.setParameter("rootPos", rootPos)
             mat.setParameter("rootRot", rootRot)
@@ -104,27 +125,33 @@ class AbyssalMaterials private constructor(
         sonar1Pos: Vector4,
         sonar1Meta: Vector4,
         swimFlow: Vector4,
+        eye: Vector4,
         mantaExcite: FloatArray,
         leviathanExcite: Float = 0f,
     ) {
-        for (mat in handAwareMaterials) {
-            mat.setParameter("uHandPosL", handPosL)
-            mat.setParameter("uHandPosR", handPosR)
-            mat.setParameter("uSonar0Pos", sonar0Pos)
-            mat.setParameter("uSonar0Meta", sonar0Meta)
-            mat.setParameter("uSonar1Pos", sonar1Pos)
-            mat.setParameter("uSonar1Meta", sonar1Meta)
-        }
-        for (mat in litWorldMaterials) {
-            mat.setParameter("uTorchDir", torchDir)
+        if (changed(0, handPosL)) for (mat in handAwareMaterials) mat.setParameter("uHandPosL", handPosL)
+        if (changed(1, handPosR)) for (mat in handAwareMaterials) mat.setParameter("uHandPosR", handPosR)
+        if (changed(2, sonar0Pos)) for (mat in handAwareMaterials) mat.setParameter("uSonar0Pos", sonar0Pos)
+        if (changed(3, sonar0Meta)) for (mat in handAwareMaterials) mat.setParameter("uSonar0Meta", sonar0Meta)
+        if (changed(4, sonar1Pos)) for (mat in handAwareMaterials) mat.setParameter("uSonar1Pos", sonar1Pos)
+        if (changed(5, sonar1Meta)) for (mat in handAwareMaterials) mat.setParameter("uSonar1Meta", sonar1Meta)
+        if (changed(6, torchDir)) for (mat in litWorldMaterials) mat.setParameter("uTorchDir", torchDir)
+        if (changed(7, swimFlow)) particlesMat.setParameter("uSwimFlow", swimFlow)
+        if (changed(8, eye)) {
+            particlesMat.setParameter("uEyeCenter", eye)
+            bubblesMat.setParameter("uEyeCenter", eye)
         }
         for (i in mantaMats.indices) {
-            val ex = if (i < mantaExcite.size) mantaExcite[i] else 0f
+            val ex = mantaExcite.getOrNull(i) ?: 0f
+            if (previousExcite[i] == ex) continue
+            previousExcite[i] = ex
             mantaMats[i].setParameter("mantaExcite", ex)
         }
-        leviathanMat.setParameter("mantaExcite", leviathanExcite)
-        leviathanAuraMat.setParameter("mantaExcite", leviathanExcite)
-        particlesMat.setParameter("uSwimFlow", swimFlow)
+        if (previousExcite.last() != leviathanExcite) {
+            previousExcite[previousExcite.lastIndex] = leviathanExcite
+            leviathanMat.setParameter("mantaExcite", leviathanExcite)
+            leviathanAuraMat.setParameter("mantaExcite", leviathanExcite)
+        }
     }
 
     override fun close() {
@@ -225,7 +252,7 @@ class AbyssalMaterials private constructor(
                     setParameter("causTex", causParam)
                 }
 
-            val solidTerrainMat = loadSolid(MaterialCullingMode.NONE)
+            val solidTerrainMat = loadSolid(MaterialCullingMode.BACK)
             val solidPropMat = loadSolid(MaterialCullingMode.NONE)
 
             val floraMat = ShaderGraphMaterial.loadFromAssetBundle(bundle, PATH_FLORA).apply {
@@ -285,7 +312,7 @@ class AbyssalMaterials private constructor(
             }
 
             val jellyMat = ShaderGraphMaterial.loadFromAssetBundle(bundle, PATH_JELLY).apply {
-                setBlendingMode(BlendingMode.ADD)
+                setBlendingMode(BlendingMode.TRANSPARENT)
                 setDepthTest(true)
                 setDepthWrite(false)
                 setCullingMode(MaterialCullingMode.NONE)
@@ -311,7 +338,7 @@ class AbyssalMaterials private constructor(
                 setBlendingMode(BlendingMode.ADD)
                 setDepthTest(true)
                 setDepthWrite(false)
-                setCullingMode(MaterialCullingMode.NONE)
+                setCullingMode(MaterialCullingMode.BACK)
                 setParameter("causTex", causParam)
             }
 
@@ -336,7 +363,7 @@ class AbyssalMaterials private constructor(
             val torchConeMat = loadInteract()
             val sonarShellMats = List(SonarSystem.MAX_WAVES) { loadInteract() }
 
-            Log.i(
+            if (DEBUG_DIAGNOSTICS) Log.i(
                 TAG,
                 "Loaded 8 custom GLSL ShaderGraph shaders (${mantaMats.size} mantas + Abyssal Leviathan, 4 linear textures, " +
                     "dual-hand interact + ${sonarShellMats.size} sonar shells); " +

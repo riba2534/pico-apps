@@ -210,6 +210,9 @@ class DragonPearlState {
         private set
     var gazeLockWeight: Float = 0f
         private set
+    // The smoothed weight may remain positive long after the return flight ends.
+    internal val gazeActive: Boolean
+        get() = visible || hasGazeWeight(gazeLockWeight)
     var rippleJustPulsed: Boolean = false
         private set
 
@@ -274,9 +277,17 @@ class DragonPearlState {
             }
         }
 
+        // Apply the guard after smoothing and during the return flight, so an interpolation
+        // between two safe endpoints cannot carry the pearl through either eye.
+        val offset = worldPos - viewerWorldPos
+        if (visible && offset.lengthSq() < EYE_CLEARANCE * EYE_CLEARANCE) {
+            val direction = offset.normalized(viewerWorldForward.normalized(WorldSpaceMapper.STAGE_FORWARD))
+            worldPos = viewerWorldPos + direction * EYE_CLEARANCE
+        }
+
         // Apparent-angular-size adaptive scale (14cm palm pearl -> up to 1.35m distant celestial pearl)
         val distToEye = worldPos.distanceTo(viewerWorldPos.safe())
-        val baseScale = clamp(0.14f + 0.055f * distToEye, 0.14f, 1.35f)
+        val baseScale = minOf(0.14f + 0.055f * distToEye, distToEye * 0.13f, 1.35f)
         scale = baseScale * (0.35f + 0.65f * alpha)
         spinAngle = (spinAngle + safeDt * (2.4f + spinBoost)) % TAU
 
@@ -294,7 +305,7 @@ class DragonPearlState {
                 val frontGate = sm(-0.25f, 0.28f, localDir.z)
                 val distGate = 1f - sm(115f, MAX_GAZE_DIST, dist)
                 val weight = frontGate * distGate * alpha
-                if (weight > 0.01f) {
+                if (hasGazeWeight(weight)) {
                     val horiz = hypot(localDir.x, localDir.z).coerceAtLeast(1e-4f)
                     val rawYaw = atan2(localDir.x, localDir.z)
                     val rawPitch = -atan2(localDir.y, horiz)
@@ -369,6 +380,9 @@ class DragonPearlState {
     }
 
     companion object {
+        internal fun hasGazeWeight(weight: Float) = weight > 0.01f
+
+        const val EYE_CLEARANCE = 0.62f
         const val MIN_PEARL_Y = 1.2f
         const val MIN_GAZE_DIST = 1.5f
         const val MAX_GAZE_DIST = 160.0f

@@ -12,8 +12,8 @@ android {
         applicationId = "com.riba2534.crimsonloong"
         minSdk = 35
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 20000
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }
@@ -36,10 +36,11 @@ android {
         jvmTarget = "11"
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
     androidResources {
-        noCompress += listOf("wav", "m4a", "ogg", "cmesh", "cinst", "canm", "json")
+        noCompress += listOf("wav", "m4a", "ogg", "cmesh", "cinst", "canm", "json", "ctex")
     }
 }
 

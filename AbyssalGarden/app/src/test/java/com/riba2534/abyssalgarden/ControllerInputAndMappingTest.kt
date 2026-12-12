@@ -215,6 +215,14 @@ class ControllerInputAndMappingTest {
         // Drain 16ms later: latched fast-click edges MUST survive!
         latch.drainInto(t0 + 16_000_000L, out)
         assertTrue(out.actionsFresh)
+        if (DEBUG_DIAGNOSTICS) {
+            assertEquals(2L, out.callbackCount)
+            assertTrue(out.actionAgeSec.isFinite())
+        } else {
+            assertEquals(0L, out.callbackCount)
+            assertEquals(Float.POSITIVE_INFINITY, out.actionAgeSec)
+        }
+        assertTrue(out.actionsFresh)
         assertTrue("Fast X tap must be latched", out.leftButtons.primaryEdgeLatched)
         assertTrue("Fast A tap must be latched", out.rightButtons.primaryEdgeLatched)
         assertTrue("Fast R-Trigger tap must be latched", out.rightButtons.triggerEdgeLatched)
@@ -228,6 +236,7 @@ class ControllerInputAndMappingTest {
 
         // Controller sleeps (600ms with no callback): sticks & grip MUST auto-zero (no runaway spin/sprint!)
         latch.drainInto(t0 + 600_000_000L, out)
+        assertFalse(out.actionsFresh)
         assertFalse(out.actionsFresh)
         assertEquals(0f, out.leftButtons.stickY, 1e-6f)
         assertEquals(0f, out.rightButtons.stickX, 1e-6f)
@@ -257,6 +266,11 @@ class ControllerInputAndMappingTest {
         frame.rightButtons.triggerPressed = true
         mapper.process(0.05f, frame, AppMode.DIVING, true, TurnMode.SNAP_30, ControllerSide.RIGHT, cmds)
         assertTrue("Trigger click on HUD must not emit sonar", cmds.none { it is ControllerCommand.FireSonar })
+
+        // Sliding a held click off the panel must not launch a wave.
+        frame.rightPointingAtHud = false
+        mapper.process(0.05f, frame, AppMode.DIVING, true, TurnMode.SNAP_30, ControllerSide.RIGHT, cmds)
+        assertTrue(cmds.none { it is ControllerCommand.FireSonar })
 
         // Release and aim into open ocean -> right trigger fires sonar cleanly
         frame.rightButtons.triggerValue = 0f

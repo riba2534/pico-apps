@@ -17,8 +17,17 @@ import com.pico.spatial.core.ecs.resource.TextureMipmapMode
 import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
+import com.riba2534.crimsonloong.BuildConfig
 import com.riba2534.crimsonloong.core.ProceduralTextureData
-import com.riba2534.crimsonloong.core.ProceduralWonderTextures
+import android.os.SystemClock
+import android.util.Log
+import com.riba2534.crimsonloong.core.WonderPack
+import com.riba2534.crimsonloong.core.SurfaceDetail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 /**
  * Centralized PBR & procedural wonder texture/material factory with deduplication and clean resource ownership.
@@ -40,47 +49,98 @@ class PbrMaterialFactory(private val assets: AssetManager) {
         return res
     }
 
-    /** Load an asset PNG/JPG via Android BitmapFactory -> TextureResource.create (100% proven clean path). */
-    fun loadBitmapTexture(assetPath: String): TextureResource {
-        val key = "bmp|$assetPath"
-        texCache[key]?.let { return it }
-        val bmp = assets.open(assetPath).use { BitmapFactory.decodeStream(it) }
-            ?: error("Failed to decode bitmap asset: $assetPath")
+    /** Two concurrent decoders bound transient memory. Only the stage thread creates SDK resources. */
+    suspend fun warmTextures(onProgress: (Float, String) -> Unit) = coroutineScope {
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        val pack = withContext(Dispatchers.Default) { WonderPack.read(assets.open(WonderPack.FILE)) }
+        val unpack = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        for ((_, data) in pack) {
+            uploadProcedural(data)
+            yield()
+        }
+        val uploaded = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i("CrimsonWorld", "wonder maps=${pack.size} inflateMs=${unpack - t0} uploadMs=${uploaded - unpack}")
+        val paths = assets.list("textures").orEmpty().filter {
+            it.endsWith(".png")
+        }.map { "textures/$it" } + "sky/sky_storm.png"
+        var decodeNs = 0L
+        var nativeMs = 0L
+        var count = 0
+        for (pair in paths.chunked(2)) {
+            // Each decoder owns its slot. Release hands the bitmap straight to the upload loop.
+            val durations = if (BuildConfig.DEBUG) LongArray(pair.size) else null
+            val jobs = pair.mapIndexed { index, path -> async(Dispatchers.Default) {
+                if (BuildConfig.DEBUG && durations != null) {
+                    val since = SystemClock.elapsedRealtimeNanos()
+                    decode(path).also { durations[index] = SystemClock.elapsedRealtimeNanos() - since }
+                } else decode(path)
+            } }
+            for ((i, job) in jobs.withIndex()) {
+                val bmp = job.await()
+                if (BuildConfig.DEBUG && durations != null) decodeNs += durations[i]
+                val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+                val path = pair[i]
+                val linear = path.endsWith("_normal.png") || path.endsWith("_metallic.png") || path.endsWith("_roughness.png")
+                upload(path, linear, bmp)
+                if (BuildConfig.DEBUG) nativeMs += SystemClock.elapsedRealtime() - start
+                count++
+                yield()
+            }
+            onProgress(0.32f + 0.28f * count / paths.size, "正在铺陈山水与鳞甲 · $count / ${paths.size}")
+        }
+        if (BuildConfig.DEBUG) Log.i("CrimsonWorld", "png count=$count totalMs=${SystemClock.elapsedRealtime() - uploaded} decodeWorkerMs=${decodeNs / 1_000_000L} nativeCallsMs=$nativeMs")
+    }
+
+    private fun decode(path: String): Bitmap {
+        val adjust = path.endsWith("_roughness.png") || path.contains("dragon_eye_")
+        val options = BitmapFactory.Options().apply {
+            inMutable = adjust
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bitmap = assets.open(path).use { BitmapFactory.decodeStream(it, null, options) }
+            ?: error("Cannot decode $path")
+        if (adjust) {
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (path.contains("dragon_eye_")) SurfaceDetail.iris(pixels, w, h)
+            else SurfaceDetail.roughness(pixels, path.contains("rock_"))
+            bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+        return bitmap
+    }
+
+    private fun upload(path: String, linear: Boolean, bmp: Bitmap): TextureResource {
         val tex = try {
-            track(TextureResource.create(bmp))
+            if (linear) {
+                val options = TextureCreateOption().apply {
+                    name = path
+                    mipmapMode = TextureMipmapMode.GENERATE_ALL
+                    textureEncoding = TextureEncoding.LINEAR
+                    colorSpace = TextureColorSpace.RAW
+                }
+                TextureResource.create(bmp, options)
+            } else TextureResource.create(bmp)
         } finally {
             bmp.recycle()
         }
-        texCache[key] = tex
+        texCache["$path|$linear"] = track(tex)
         return tex
     }
 
-    fun loadTexture(assetPath: String, linearData: Boolean = false): TextureResource {
-        val key = "$assetPath|$linearData"
-        texCache[key]?.let { return it }
-        val tex = if (linearData) {
-            val opt = TextureCreateOption().apply {
-                name = assetPath
-                mipmapMode = TextureMipmapMode.GENERATE_ALL
-                textureEncoding = TextureEncoding.LINEAR
-                colorSpace = TextureColorSpace.RAW
-            }
-            track(TextureResource.load(assetPath, option = opt))
-        } else {
-            // Standard sRGB albedo/emissive: Bitmap decode guarantees clean color space & mipmaps across all sizes
-            loadBitmapTexture(assetPath)
-        }
-        texCache[key] = tex
-        return tex
-    }
+    fun loadTexture(assetPath: String, linearData: Boolean = false): TextureResource =
+        texCache["$assetPath|$linearData"] ?: upload(assetPath, linearData, decode(assetPath))
+
+    fun procedural(name: String): TextureResource = texCache.getValue("proc|$name")
 
     /**
      * Uploads a pure-Kotlin [ProceduralTextureData] into a cached Spatial SDK [TextureResource].
      * Always clears `isPremultiplied = false` BEFORE `setPixels` on straight-alpha sprites so transparent/masked
      * fringes never turn dark or black under mipmapping.
      */
-    fun createProceduralTexture(data: ProceduralTextureData): TextureResource {
-        val key = "proc|${data.name}|${data.width}x${data.height}"
+    private fun uploadProcedural(data: ProceduralTextureData): TextureResource {
+        val key = "proc|${data.name}"
         texCache[key]?.let { return it }
         val bmp = Bitmap.createBitmap(data.width, data.height, Bitmap.Config.ARGB_8888)
         if (data.straightAlpha) {
@@ -209,7 +269,7 @@ class PbrMaterialFactory(private val assets: AssetManager) {
 
     /** Creates the upgraded shimmering emerald alpine lake albedo (seamless 512x512). */
     fun createEmeraldLakeAlbedo(): TextureResource =
-        createProceduralTexture(ProceduralWonderTextures.generateEmeraldLakeAlbedo())
+        procedural("emerald_lake_albedo")
 
     fun closeAll() {
         owned.asReversed().forEach { runCatching { it.close() } }

@@ -4,6 +4,7 @@ import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.OpacityControllerComponent
 import com.pico.spatial.core.ecs.ParticleComponent
 import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
@@ -22,6 +23,16 @@ import com.pico.spatial.core.ecs.particle.ParticleVaryingPropertyType
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.Material
 import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MaterialTextureParameter
+import com.pico.spatial.core.ecs.resource.MaterialTextureSampler
+import com.pico.spatial.core.ecs.resource.SamplerMagFilter
+import com.pico.spatial.core.ecs.resource.SamplerMinFilter
+import com.pico.spatial.core.ecs.resource.SamplerWrapMode
+import com.pico.spatial.core.ecs.resource.TextureColorSpace
+import com.pico.spatial.core.ecs.resource.TextureCreateOption
+import com.pico.spatial.core.ecs.resource.TextureEncoding
+import com.pico.spatial.core.ecs.resource.TextureMipmapMode
+import com.riba2534.stardrift.game.Kart
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
@@ -30,6 +41,7 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.stardrift.HudProbe
 import com.riba2534.stardrift.game.Quat
 import com.riba2534.stardrift.game.Track
 import com.riba2534.stardrift.game.Vec3
@@ -69,10 +81,71 @@ class SceneRefs(
     val exhaust: ParticleComponent,
     val warp: ParticleComponent,
     val padMaterial: UnlitMaterial,
-    val haloMaterial: UnlitMaterial,
-)
+    val ghost: Entity,
+    val yokePose: CachedPose,
+    val revPose: CachedPose,
+) {
+    val worldPose = CachedPose(worldRoot)
+    val skyPose = CachedPose(skyRoot)
+    val ghostPose = CachedPose(ghost)
+}
 
-class KartVisual(val root: Entity, val flame: Entity)
+class CachedPose(entity: Entity) {
+    private val transform = entity.transform()
+    private var lastPosition: Vec3? = null
+    private var lastRotation: Quat? = null
+    private var lastScale: Vec3? = null
+
+    fun update(position: Vec3, rotation: Quat) {
+        if (position != lastPosition) {
+            transform.setPosition(position.sdk())
+            lastPosition = position
+        }
+        if (rotation != lastRotation) {
+            transform.setQuaternion(rotation.sdk())
+            lastRotation = rotation
+        }
+    }
+
+    fun scale(value: Vec3) {
+        if (value == lastScale) return
+        transform.setScaleVector(value.sdk())
+        lastScale = value
+    }
+}
+
+/** A graphics-only branch. The kart transform and spatial engine remain live during a pass. */
+class RivalGraphics(root: Entity) {
+    private val fade = OpacityControllerComponent(1f)
+    val group = Entity().apply { components.set(fade) }
+    private var last = 1f
+
+    init { root.addChild(group) }
+
+    fun update(opacity: Float) {
+        if (opacity == last) return
+        // Disable the whole branch at the near limit, including additive exhaust and underglow.
+        if (opacity == 0f) {
+            group.enabled = false
+        } else {
+            fade.opacity = opacity
+            if (last == 0f) group.enabled = true
+        }
+        last = opacity
+    }
+}
+
+class KartVisual(
+    val root: Entity, shell: Entity, flame: Entity, wheels: List<Entity>, val driver: Entity,
+    val rival: RivalGraphics?,
+) {
+    val pose = CachedPose(root)
+    val shellPose = CachedPose(shell)
+    val flamePose = CachedPose(flame)
+    val wheelPoses = wheels.map(::CachedPose)
+    var visible = true
+    var driverVisible = true
+}
 
 object SceneBuilder {
 
@@ -83,13 +156,16 @@ object SceneBuilder {
         val roadEmis: android.graphics.Bitmap,
         val paint: android.graphics.Bitmap,
         val paintDim: android.graphics.Bitmap,
+        val metallic: android.graphics.Bitmap,
+        val roughness: android.graphics.Bitmap,
+        val star: android.graphics.Bitmap,
         val sky: android.graphics.Bitmap,
         val planet: android.graphics.Bitmap,
         val ring: android.graphics.Bitmap,
         val meshes: Map<String, Pair<MeshModel, MeshData>>,
     )
 
-    private const val SKY_RADIUS = 40f
+    private const val SKY_RADIUS = 92f
     private val planetPos = Vec3(-22f, 9f, -26f)
 
     private fun prepare(track: Track): Prepared {
@@ -103,10 +179,18 @@ object SceneBuilder {
             "halo" to buildHalos(track),
             "pads" to buildPads(track),
             "flame" to KartModel.flame(),
+            "yoke" to KartModel.yoke(),
+            "revs" to MeshData().also {
+                Geometry.box(it, Xf(), Vec3(0.202f, 0f, 0f), Vec3(0.202f, 0.006f, 0.002f), FxAtlas.solid(Palette.TEAL))
+            },
+            "driver" to KartModel.driver(),
+            "ghost" to KartModel.ghost(),
+            "station" to station(),
             "stars" to buildStars(),
             "aurora" to buildAurora(),
         )
         for (i in 0 until 4) {
+            datas["wheel$i"] = KartModel.wheel(i)
             datas["kartBody$i"] = KartModel.body(i)
             datas["kartGlow$i"] = KartModel.glow(i)
             datas["kartAura$i"] = KartModel.aura(i)
@@ -115,7 +199,7 @@ object SceneBuilder {
         val (roadBase, roadEmis) = Textures.road()
         return Prepared(
             FxAtlas.bitmap(), roadBase, roadEmis, PaintAtlas.bitmap(), PaintAtlas.bitmap(0.32f),
-            Textures.sky(), Textures.planet(), Textures.ring(), meshes,
+            PaintAtlas.surface(false), PaintAtlas.surface(true), Textures.star(), Textures.sky(), Textures.planet(), Textures.ring(), meshes,
         )
     }
 
@@ -125,22 +209,24 @@ object SceneBuilder {
      * frame yield between steps.
      */
     suspend fun build(track: Track): SceneRefs {
-        val t0 = android.os.SystemClock.elapsedRealtime()
+        val t0 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
         val prep = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { prepare(track) }
-        val t1 = android.os.SystemClock.elapsedRealtime()
-        android.util.Log.i(TAG, "prepare (background) ${t1 - t0} ms, meshes=${prep.meshes.size}, verts=${prep.meshes.values.sumOf { it.second.vertexCount }}")
+        val t1 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
+        if (HudProbe.ENABLED) {
+            android.util.Log.i(TAG, "prepare (background) ${t1 - t0} ms, meshes=${prep.meshes.size}, verts=${prep.meshes.values.sumOf { it.second.vertexCount }}, tris=${prep.meshes.values.sumOf { it.second.indices.size / 3 }}")
+        }
         val resources = HashMap<String, MeshResource>()
         for ((name, pair) in prep.meshes) {
             val s = android.os.SystemClock.elapsedRealtime()
             resources[name] = pair.first.toResource(pair.second, name)
             val e = android.os.SystemClock.elapsedRealtime()
-            if (e - s > 30) android.util.Log.i(TAG, "mesh $name ${e - s} ms (${pair.second.vertexCount} verts)")
-            kotlinx.coroutines.yield()
+            if (HudProbe.ENABLED && e - s > 30) android.util.Log.i(TAG, "mesh $name ${e - s} ms (${pair.second.vertexCount} verts)")
+            if (pair.second.vertexCount >= 1900 || e - s >= 4) kotlinx.coroutines.yield()
         }
-        val t2 = android.os.SystemClock.elapsedRealtime()
-        android.util.Log.i(TAG, "mesh resources ${t2 - t1} ms")
+        val t2 = if (HudProbe.ENABLED) android.os.SystemClock.elapsedRealtime() else 0L
+        if (HudProbe.ENABLED) android.util.Log.i(TAG, "mesh resources ${t2 - t1} ms")
         val refs = assemble(prep, resources)
-        android.util.Log.i(TAG, "assemble ${android.os.SystemClock.elapsedRealtime() - t2} ms, total ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+        if (HudProbe.ENABLED) android.util.Log.i(TAG, "assemble ${android.os.SystemClock.elapsedRealtime() - t2} ms, total ${android.os.SystemClock.elapsedRealtime() - t0} ms")
         return refs
     }
 
@@ -156,6 +242,8 @@ object SceneBuilder {
             setCullingMode(MaterialCullingMode.NONE)
         }
         val haloMat = UnlitMaterial.create(BlendingMode.ADD).apply {
+            // Single sheet, two-sided. Preserve the energy of the former coincident sheets.
+            setBaseColor(Color4(2f, 2f, 2f, 1f))
             setBaseColorTexture(fxTex)
             setApplyToneMapping(false)
             setDepthWrite(false)
@@ -169,8 +257,19 @@ object SceneBuilder {
         }
         kotlinx.coroutines.yield()
         val roadMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColorTexture(TextureResource.create(prep.roadBase))
-            setEmissiveTexture(TextureResource.create(prep.roadEmis))
+            val sampler = MaterialTextureSampler().apply {
+                minFilter = SamplerMinFilter.LINEAR_MIPMAP_LINEAR
+                magFilter = SamplerMagFilter.LINEAR
+                sWrapMode = SamplerWrapMode.CLAMP_TO_EDGE
+                tWrapMode = SamplerWrapMode.REPEAT
+            }
+            fun roadParameter(bitmap: android.graphics.Bitmap) = MaterialTextureParameter(
+                TextureResource.create(bitmap, TextureCreateOption().apply {
+                    mipmapMode = TextureMipmapMode.GENERATE_ALL
+                }), sampler, 0,
+            )
+            setBaseColorTextureParameter(roadParameter(prep.roadBase))
+            setEmissiveTextureParameter(roadParameter(prep.roadEmis))
             setEmissiveColor(Color4(1f, 1f, 1f, 1f))
             setMetallic(0.55f)
             setRoughness(0.32f)
@@ -180,8 +279,14 @@ object SceneBuilder {
             setBaseColorTexture(TextureResource.create(prep.paint))
             setEmissiveTexture(TextureResource.create(prep.paintDim))
             setEmissiveColor(Color4(1f, 1f, 1f, 1f))
-            setMetallic(0.6f)
-            setRoughness(0.28f)
+            val raw = TextureCreateOption().apply {
+                colorSpace = TextureColorSpace.RAW
+                textureEncoding = TextureEncoding.LINEAR
+            }
+            setMetallic(1f)
+            setRoughness(1f)
+            setMetallicTexture(TextureResource.create(prep.metallic, raw))
+            setRoughnessTexture(TextureResource.create(prep.roughness, raw))
             setCullingMode(MaterialCullingMode.NONE)
         }
         kotlinx.coroutines.yield()
@@ -195,7 +300,22 @@ object SceneBuilder {
         // dimmed additive layer for aurora bands
         val skyFxMat = UnlitMaterial.create(BlendingMode.ADD).apply {
             setBaseColorTexture(fxTex)
-            setBaseColor(Color4(0.34f, 0.34f, 0.34f, 1f))
+            setBaseColor(Color4(0.68f, 0.68f, 0.68f, 1f))
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        val starMat = UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColorTextureParameter(MaterialTextureParameter(
+                TextureResource.create(prep.star, TextureCreateOption().apply {
+                    mipmapMode = TextureMipmapMode.GENERATE_ALL
+                }), MaterialTextureSampler().apply {
+                    minFilter = SamplerMinFilter.LINEAR_MIPMAP_LINEAR
+                    magFilter = SamplerMagFilter.LINEAR
+                    sWrapMode = SamplerWrapMode.CLAMP_TO_EDGE
+                    tWrapMode = SamplerWrapMode.CLAMP_TO_EDGE
+                }, 0))
+            setBaseColor(Color4(2f, 2f, 2f, 1f))
             setApplyToneMapping(false)
             setDepthWrite(false)
             setCullingMode(MaterialCullingMode.NONE)
@@ -218,11 +338,19 @@ object SceneBuilder {
         // ---------------- sky (rotates with the world, never translates) ----------------
         kotlinx.coroutines.yield()
         val skyRoot = Entity().apply { setName("skyRoot") }
-        skyRoot.addChild(model("sky", skyMat))
-        skyRoot.addChild(model("stars", haloMat))
-        skyRoot.addChild(model("aurora", skyFxMat))
-        skyRoot.addChild(model("planet", planetMat))
-        skyRoot.addChild(model("ring", ringMat))
+        // Keep all opaque celestial surfaces beyond the longest sight line on this circuit.
+        // Only the distant layer changes radius. The course, cars and speed particles stay 1:1.
+        fun background(name: String, material: Material, scale: Float) {
+            skyRoot.addChild(model(name, material).apply {
+                transform().setScaleVector(Vector3(scale, scale, scale))
+            })
+        }
+        background("sky", skyMat, 6f)
+        background("stars", starMat, 6f)
+        background("station", neonMat, 6f)
+        background("aurora", skyFxMat, 10f)
+        background("planet", planetMat, 12f)
+        background("ring", ringMat, 12f)
         val warp = warpEmitter()
         skyRoot.addChild(Entity().apply {
             setName("warp")
@@ -246,15 +374,30 @@ object SceneBuilder {
             transform().setQuaternion(Quat.axisAngle(Vec3(1f, 0f, 0.3f), -1.0f).sdk())
         })
 
+        val ghost = model("ghost", haloMat).apply { enabled = false }
+        world.addChild(ghost)
+        val yoke = model("yoke", paintMat).apply { transform().setScaleVector(Vector3(0.78f, 0.78f, 0.78f)) }
+        val revs = model("revs", neonMat).apply { transform().setPosition(Vector3(-0.202f, 0.863f, -0.567f)) }
         val karts = (0 until 4).map { i ->
             val root = Entity().apply { setName("kart$i") }
-            root.addChild(model("kartBody$i", paintMat))
-            root.addChild(model("kartGlow$i", neonMat))
-            root.addChild(model("kartAura$i", haloMat))
+            val rival = if (i == 0) null else RivalGraphics(root)
+            val graphics = rival?.group ?: root
+            val shell = Entity().apply { setName("shellPivot$i") }
+            graphics.addChild(shell)
+            shell.addChild(model("kartBody$i", paintMat))
+            shell.addChild(model("kartGlow$i", neonMat))
+            val driver = model("driver$i", paintMat, "driver")
+            shell.addChild(driver)
+            val wheels = Kart.WHEELS.indices.map { j ->
+                model("kart${i}Wheel$j", paintMat, "wheel$j").also { graphics.addChild(it) }
+            }
+            graphics.addChild(model("kartAura$i", haloMat))
             val flame = model("kartFlame$i", haloMat, meshName = "flame")
             flame.transform().setPosition(Vector3(0f, 0f, KartModel.FLAME_Z))
-            root.addChild(flame)
+            shell.addChild(flame)
             if (i == 0) {
+                shell.addChild(yoke)
+                shell.addChild(revs)
                 root.addChild(Entity().apply {
                     setName("playerLight")
                     components.set(PointLightComponent(Color4(1f, 0.45f, 0.2f, 1f), 1800f, 6f))
@@ -262,7 +405,7 @@ object SceneBuilder {
                 })
             }
             world.addChild(root)
-            KartVisual(root, flame)
+            KartVisual(root, shell, flame, wheels, driver, rival)
         }
 
         // particles on the player kart
@@ -284,38 +427,60 @@ object SceneBuilder {
             configureExhaust(exhaust)
         })
 
-        return SceneRefs(world, skyRoot, karts, sparks, exhaust, warp, padMat, haloMat)
+        return SceneRefs(world, skyRoot, karts, sparks, exhaust, warp, padMat, ghost, CachedPose(yoke), CachedPose(revs))
     }
 
     private const val TAG = "StarDriftScene"
 
-    /** Sparkle stars: two crossed soft strips each, scattered on a shell around the viewer. */
+    /** Orbital habitat with a truss, docking hub, photovoltaic wings and two luminous tracks. */
+    private fun station(): MeshData {
+        val m = MeshData()
+        val center = Vec3(29f, 16f, -56f)
+        val tilt = Quat.axisAngle(Vec3(0.8f, 0f, 0.5f), 0.72f)
+        val normal = tilt.rotate(Vec3.UP)
+        val dark = FxAtlas.solid(Palette.DIM_CYAN)
+        val brass = FxAtlas.solid(Palette.ORANGE)
+        val white = FxAtlas.solid(Palette.WARM)
+        for ((radius, color) in listOf(8.5f to dark, 9.3f to brass, 7.5f to white)) {
+            val path = List(72) { index ->
+                val angle = index * PI.toFloat() / 36f
+                center + tilt.rotate(Vec3(cos(angle) * radius, 0f, sin(angle) * radius))
+            }
+            Geometry.tube(m, path, List(72) { normal }, if (radius == 8.5f) 0.54f else 0.10f, 5, color, true)
+        }
+        for (i in 0..11) {
+            val xf = Xf(center, tilt * Quat.axisAngle(Vec3.UP, i * PI.toFloat() / 6f))
+            Geometry.box(m, xf, Vec3(8.4f, 0f, 0f), Vec3(1f, 0.77f, 0.46f), white)
+            if (i % 3 == 0) {
+                Geometry.box(m, xf, Vec3(4f, 0f, 0f), Vec3(4f, 0.24f, 0.24f), dark)
+                for (j in 0..3) Geometry.box(m, xf, Vec3(10.2f + j * 1.25f, 0f, 0f),
+                    Vec3(0.56f, 0.15f, 1.72f), FxAtlas.solid(Palette.BLUE))
+            }
+        }
+        Geometry.box(m, Xf(center, tilt), Vec3.ZERO, Vec3(1.3f, 3.4f, 1.3f), white)
+        return m
+    }
+
+    /** Radially tapered stars, each on one camera-facing quad. */
     private fun buildStars(): MeshData {
         val m = MeshData()
         val rnd = kotlin.random.Random(314)
-        val tints = intArrayOf(Palette.WHITE, Palette.WHITE, Palette.WHITE, Palette.CYAN, Palette.PINK, Palette.GOLD)
         repeat(520) {
             // uniform direction on the sphere
             val z = rnd.nextFloat() * 2f - 1f
             val a = rnd.nextFloat() * 2f * PI.toFloat()
             val r = kotlin.math.sqrt(1f - z * z)
             val dir = Vec3(r * cos(a), z, r * sin(a))
-            val dist = 27f + rnd.nextFloat() * 11f
+            val dist = 76f + rnd.nextFloat() * 11f
             val c = dir * dist
             val size = if (rnd.nextFloat() > 0.93f) 0.5f + rnd.nextFloat() * 0.4f else 0.09f + rnd.nextFloat() * 0.16f
             // tangent basis facing the center
             val t1 = (dir cross if (kotlin.math.abs(dir.y) < 0.95f) Vec3.UP else Vec3(1f, 0f, 0f)).normalized()
             val t2 = (dir cross t1).normalized()
-            val uv = FxAtlas.halo(tints[rnd.nextInt(tints.size)])
-            for ((u, v) in listOf(t1 to t2, t2 to t1)) {
-                val along = u * (size * 2.2f)
-                val across = v * size
-                val i0 = m.vertex(c - along - across, -dir, (uv.u0 + uv.u1) / 2, uv.v0)
-                val i1 = m.vertex(c + along - across, -dir, (uv.u0 + uv.u1) / 2, uv.v0)
-                val i2 = m.vertex(c + along + across, -dir, (uv.u0 + uv.u1) / 2, uv.v1)
-                val i3 = m.vertex(c - along + across, -dir, (uv.u0 + uv.u1) / 2, uv.v1)
-                m.indices += listOf(i0, i1, i2, i0, i2, i3)
-            }
+            val uv = Uv(0f, 0f, 1f, 1f)
+            val u = t1 * (size * 2.5f)
+            val v = t2 * (size * 2.5f)
+            m.quad(c - u - v, c + u - v, c + u + v, c - u + v, -dir, uv)
         }
         return m
     }
@@ -351,10 +516,10 @@ object SceneBuilder {
         val m = MeshData()
         val hw = track.halfWidth
         // main rails
-        val (lp, lu) = Geometry.edgePath(track, -(hw + 0.3f), 0.55f)
-        val (rp, ru) = Geometry.edgePath(track, hw + 0.3f, 0.55f)
-        Geometry.tube(m, lp, lu, 0.11f, 6, FxAtlas.solid(Palette.CYAN), closed = true)
-        Geometry.tube(m, rp, ru, 0.11f, 6, FxAtlas.solid(Palette.MAGENTA), closed = true)
+        val (lp, lu) = Geometry.edgePath(track, -track.railOffset, 0.55f)
+        val (rp, ru) = Geometry.edgePath(track, track.railOffset, 0.55f)
+        Geometry.tube(m, lp, lu, Track.RAIL_RADIUS, 6, FxAtlas.solid(Palette.CYAN), closed = true)
+        Geometry.tube(m, rp, ru, Track.RAIL_RADIUS, 6, FxAtlas.solid(Palette.MAGENTA), closed = true)
         // under-edge lines
         val (lb, lbu) = Geometry.edgePath(track, -hw, -0.8f, 3)
         val (rb, rbu) = Geometry.edgePath(track, hw, -0.8f, 3)
@@ -366,9 +531,25 @@ object SceneBuilder {
             for (side in listOf(-1f, 1f)) {
                 val smp = track.sampleAt(s)
                 val rot = Quat.lookRotation(smp.forward, smp.up)
-                Geometry.box(m, Xf(smp.pos + smp.right * (side * (hw + 0.3f)), rot), Vec3(0f, 0.27f, 0f), Vec3(0.05f, 0.27f, 0.05f), FxAtlas.solid(if (side < 0) Palette.DIM_CYAN else Palette.DIM_MAGENTA))
+                Geometry.box(m, Xf(smp.pos + smp.right * (side * track.railOffset), rot), Vec3(0f, 0.27f, 0f), Vec3(0.05f, 0.27f, 0.05f), FxAtlas.solid(if (side < 0) Palette.DIM_CYAN else Palette.DIM_MAGENTA))
             }
             s += 6f
+        }
+        // Reflective split arrows stand outside the outer rail and point into each bend.
+        for (i in track.samples.indices step 12) {
+            val smp = track.samples[i]
+            val bend = track.curvatureAt(smp.s + 7f)
+            if (kotlin.math.abs(bend) < 0.013f) continue
+            val outside = kotlin.math.sign(bend)
+            val offset = smp.right * (outside * (track.railOffset + 0.85f))
+            val xf = Xf(smp.pos + offset + smp.up * 1.42f,
+                Quat.lookRotation(smp.forward, smp.up) * Quat.axisAngle(Vec3.UP, -outside * 0.65f))
+            Geometry.box(m, xf, Vec3.ZERO, Vec3(0.83f, 0.46f, 0.055f), FxAtlas.solid(Palette.BLACK))
+            for (j in -1..1) for (side in listOf(-1f, 1f)) {
+                val arrow = Xf(xf.p(Vec3(j * 0.49f, side * 0.16f, 0.08f)),
+                    xf.rot * Quat.axisAngle(Vec3(0f, 0f, 1f), outside * side * 0.8f))
+                Geometry.box(m, arrow, Vec3.ZERO, Vec3(0.238f, 0.069f, 0.03f), FxAtlas.solid(Palette.GOLD))
+            }
         }
         // gates
         track.gateDistances.forEachIndexed { i, gs ->
@@ -393,7 +574,10 @@ object SceneBuilder {
             val side = if (rnd.nextBoolean()) 1f else -1f
             val dist = hw + 8f + rnd.nextFloat() * 22f
             val center = smp.pos + smp.right * (side * dist) + Vec3(0f, -6f + rnd.nextFloat() * 16f, 0f)
-            crystal(m, center, 0.8f + rnd.nextFloat() * 1.8f, rnd.nextFloat() * 6.28f, FxAtlas.solid(if (rnd.nextBoolean()) Palette.CYAN else Palette.MAGENTA))
+            if (track.samples.none { (it.pos - center).length() < hw + 5f }) {
+                crystal(m, center, 0.8f + rnd.nextFloat() * 1.8f, rnd.nextFloat() * 6.28f,
+                    FxAtlas.solid(if (rnd.nextBoolean()) Palette.CYAN else Palette.MAGENTA))
+            }
             cs += 18f + rnd.nextFloat() * 14f
         }
         for ((frac, color) in listOf(0.2f to Palette.PURPLE, 0.47f to Palette.ORANGE, 0.7f to Palette.CYAN, 0.9f to Palette.PINK)) {
@@ -432,15 +616,15 @@ object SceneBuilder {
     private fun buildHalos(track: Track): MeshData {
         val m = MeshData()
         val hw = track.halfWidth
-        val (lp, lu) = Geometry.edgePath(track, -(hw + 0.3f), 0.55f)
-        val (rp, ru) = Geometry.edgePath(track, hw + 0.3f, 0.55f)
+        val (lp, lu) = Geometry.edgePath(track, -track.railOffset, 0.55f)
+        val (rp, ru) = Geometry.edgePath(track, track.railOffset, 0.55f)
         Geometry.haloRibbon(m, lp, lu, 0.9f, FxAtlas.halo(Palette.CYAN), closed = true, horizontal = false)
         Geometry.haloRibbon(m, rp, ru, 0.9f, FxAtlas.halo(Palette.MAGENTA), closed = true, horizontal = false)
         Geometry.haloRibbon(m, lp, lu, 1.4f, FxAtlas.halo(Palette.CYAN), closed = true, horizontal = true)
         Geometry.haloRibbon(m, rp, ru, 1.4f, FxAtlas.halo(Palette.MAGENTA), closed = true, horizontal = true)
         // purple glow underneath the whole track
         val (cp, cu) = Geometry.edgePath(track, 0f, -1.4f, 3)
-        Geometry.haloRibbon(m, cp, cu, hw * 1.5f, FxAtlas.halo(Palette.PURPLE), closed = true, horizontal = true)
+        Geometry.haloRibbon(m, cp, cu, hw * 1.08f, FxAtlas.halo(Palette.PURPLE), closed = true, horizontal = true)
         // gate halos
         track.gateDistances.forEachIndexed { i, gs ->
             val smp = track.sampleAt(gs)

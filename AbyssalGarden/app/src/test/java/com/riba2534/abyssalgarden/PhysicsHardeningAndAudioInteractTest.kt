@@ -45,9 +45,11 @@ class PhysicsHardeningAndAudioInteractTest {
         physics.setTourEnabled(true)
         physics.step(1f / 60f, SwimInput(), spline = spline)
         assertEquals("First Auto Tour frame must have 0 velocity (no howling water spike)", 0f, physics.speed, 1e-4f)
-        // Second step produces normal scenic tour speed (< BOOST_SPEED)
+        // Smooth takeoff instead of the previous several-metre-per-second step.
         physics.step(1f / 60f, SwimInput(), spline = spline)
-        assertTrue("Tour speed should remain gentle, got ${physics.speed}", physics.speed in 0.1f..SwimPhysics.BOOST_SPEED)
+        assertTrue("Tour must ease out of rest, got ${physics.speed}", physics.speed > 0f && physics.speed < 0.25f)
+        repeat(180) { physics.step(1f / 60f, SwimInput(), spline = spline) }
+        assertTrue(physics.speed in 6f..10.5f)
 
         // Pressing upward against surface MAX_DEPTH_Y cancels outward +Y velocity (no 22 m/s wall roar!)
         physics.setTourEnabled(false)

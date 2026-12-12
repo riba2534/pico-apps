@@ -3,6 +3,7 @@ package com.riba2534.oilpaint3d.scene
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.riba2534.oilpaint3d.BuildConfig
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.resource.BlendingMode
@@ -23,8 +24,14 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.riba2534.oilpaint3d.oil.AuroraTerrain
 import com.riba2534.oilpaint3d.oil.AutumnTerrain
+import com.riba2534.oilpaint3d.oil.Rgb
 import com.riba2534.oilpaint3d.oil.Vec3
 import com.riba2534.oilpaint3d.render.BrushAtlas
+import com.riba2534.oilpaint3d.render.PaintArchive
+import com.riba2534.oilpaint3d.render.GroundPaint
+import com.riba2534.oilpaint3d.render.SkyAndGroundTextures
+import kotlinx.coroutines.async
+import kotlin.math.pow
 import com.riba2534.oilpaint3d.render.RawMeshFactory
 import com.riba2534.oilpaint3d.render.StrokeMeshBuilder
 import com.riba2534.oilpaint3d.render.sdk
@@ -35,6 +42,7 @@ import kotlinx.coroutines.yield
 
 /** Shared ultra-HD brush materials initialized once per session (holds strong texture refs). */
 class SharedOilMaterials(
+    val archive: PaintArchive,
     val impastoMasked: UnlitMaterial,
     val impastoFading: UnlitMaterial,
     val solidOpaque: UnlitMaterial,
@@ -44,6 +52,46 @@ class SharedOilMaterials(
     @Suppress("unused") val glowTex: TextureResource,
     @Suppress("unused") val whiteTex: TextureResource,
 )
+
+/** One mesh for both eyes. Swap only after a successful upload. */
+class OutdoorBatch(
+    val builder: StrokeMeshBuilder,
+    private val full: Pair<Entity, MeshResource>,
+    private val smaller: Array<StrokeMeshBuilder>,
+    private val models: List<Pair<Entity, MeshResource>>,
+) {
+    private var active: Entity? = full.first
+    var visible = builder.vertexCount / 4
+        private set
+    var submitted = visible
+        private set
+
+    internal var compactUs = 0L
+        private set
+    internal var submitUs = 0L
+        private set
+
+    fun submit() {
+        val begin = if (BuildConfig.DEBUG) System.nanoTime() else 0L
+        visible = builder.vertexCount / 4
+        val data = builder.finishQuads(smaller)
+        val destination = if (data === builder) full else models[smaller.indexOf(data)]
+        val ready = if (BuildConfig.DEBUG) System.nanoTime() else 0L
+        val ok = visible == 0 || RawMeshFactory.updateDynamicVertices(destination.second, data)
+        if (BuildConfig.DEBUG) {
+            compactUs = (ready - begin) / 1000
+            submitUs = if (visible == 0) 0L else (System.nanoTime() - ready) / 1000
+            if (ok) submitted = if (visible > 0) data.vertexCount / 4 else 0
+        }
+        if (!ok) return
+        val next = if (visible > 0) destination.first else null
+        if (next !== active) {
+            active?.enabled = false
+            next?.enabled = true
+            active = next
+        }
+    }
+}
 
 class BuiltAuroraScene(
     val terrain: AuroraTerrain,
@@ -57,11 +105,9 @@ class BuiltAuroraScene(
     val chimneyTop: Vec3,
     val mugSteamOrigin: Vec3,
     val candlePositions: List<Vec3>,
-    val auroraRaysMesh: MeshResource,
-    val auroraRaysBuilder: StrokeMeshBuilder,
+    val rays: OutdoorBatch,
     val raySeeds: List<AuroraSceneBuilder.CurtainRaySeed>,
-    val snowFlurryMesh: MeshResource,
-    val snowFlurryBuilder: StrokeMeshBuilder,
+    val snow: OutdoorBatch,
     val snowSeeds: List<AuroraSceneBuilder.SnowParticleSeed>,
     val skyWonderMesh: MeshResource,
     val skyWonderBuilder: StrokeMeshBuilder,
@@ -118,18 +164,52 @@ object SceneHost {
         tWrapMode = SamplerWrapMode.CLAMP_TO_EDGE
     }
 
-    suspend fun createSharedMaterials(onProgress: (Float, String) -> Unit): SharedOilMaterials {
+    private fun bitmap(data: IntArray, width: Int, straight: Boolean = false): Bitmap =
+        Bitmap.createBitmap(width, data.size / width, Bitmap.Config.ARGB_8888).apply {
+            if (straight) isPremultiplied = false
+            setPixels(data, 0, width, 0, 0, width, height)
+        }
+
+    // LUT avoids four million nonlinear conversions on the headset.
+    private fun glaze(sky: Bitmap, layer: IntArray) {
+        val mix = IntArray(65536) {
+            val energy = ((it shr 8) / 255f).pow(2.2f) + ((it and 255) / 255f).pow(2.2f)
+            (energy.coerceAtMost(1f).pow(1f / 2.2f) * 255f + 0.5f).toInt()
+        }
+        val row = IntArray(sky.width)
+        for (y in 0 until sky.height / 2) {
+            sky.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            for (x in row.indices) {
+                val v = layer[y * row.size + x]
+                if (v == 0) continue
+                val c = row[x]
+                val r = mix[((c shr 8) and 65280) or (v shr 16)]
+                val g = mix[(c and 65280) or ((v shr 8) and 255)]
+                val b = mix[((c shl 8) and 65280) or (v and 255)]
+                row[x] = (255 shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            sky.setPixels(row, 0, row.size, 0, y, row.size, 1)
+        }
+    }
+
+    suspend fun createSharedMaterials(assets: android.content.res.AssetManager, onProgress: (Float, String) -> Unit): SharedOilMaterials {
         onProgress(0.02f, "研磨厚涂油画笔触图集 · Mixing impasto brushes")
+        val archive = PaintArchive(open = { assets.open(it) }, log = if (BuildConfig.DEBUG) {
+            { message -> if (BuildConfig.DEBUG) Log.i(TAG, message) }
+        } else null)
         val atlasPair = withContext(Dispatchers.Default) {
-            BrushAtlas.generate(impastoCellSize = 512, glowCellSize = 256)
+            val fallback by lazy { BrushAtlas.renderPixelsSync() }
+            val pigment = async { bitmap(archive.pixels("impasto", 2048 * 1024) { fallback.impastoPixels }, 2048, true) }
+            val light = bitmap(archive.pixels("glow", 1024 * 512) { fallback.glowPixels }, 1024)
+            pigment.await() to light
         }
         yield()
         val sampler = clampTrilinearSampler()
-        val impastoTex = TextureResource.create(atlasPair.impasto, srgbOption("impasto_atlas"))
-        atlasPair.impasto.recycle()
+        val impastoTex = TextureResource.create(atlasPair.first, srgbOption("impasto_atlas"))
+        atlasPair.first.recycle()
         yield()
-        val glowTex = TextureResource.create(atlasPair.glow, srgbOption("glow_atlas"))
-        atlasPair.glow.recycle()
+        val glowTex = TextureResource.create(atlasPair.second, srgbOption("glow_atlas"))
+        atlasPair.second.recycle()
         yield()
 
         // Tiny 4x4 pure white texture so UnlitMaterial solid meshes stay crisp with vertex colors
@@ -173,6 +253,7 @@ object SceneHost {
             setDepthWrite(false)
         }
         return SharedOilMaterials(
+            archive = archive,
             impastoMasked = impastoMat,
             impastoFading = impastoFadingMat,
             solidOpaque = solidMat,
@@ -192,8 +273,34 @@ object SceneHost {
     ): Pair<Entity, MeshResource> {
         val mesh = RawMeshFactory.create(builder, name, dynamic = dynamic)
         val entity = ModelEntity(mesh, mat).apply { setName(name) }
+        builder.parts.forEachIndexed { index, part ->
+            yield()
+            val partName = "${name}_$index"
+            entity.addChild(ModelEntity(RawMeshFactory.create(part, partName), mat).apply { setName(partName) })
+        }
         yield()
         return entity to mesh
+    }
+
+    private suspend fun outdoorBatch(parent: Entity, name: String, data: StrokeMeshBuilder,
+                                     material: Material, vararg capacities: Int): OutdoorBatch {
+        val full = uploadEntity(name, data, material, dynamic = true)
+        parent.addChild(full.first)
+        val center = data.boundsCenter()
+        val half = data.boundsHalf()
+        val black = Rgb(0f, 0f, 0f)
+        val smaller = Array(capacities.size) { StrokeMeshBuilder(capacities[it]) }
+        val models = smaller.mapIndexed { i, small ->
+            small.expandBounds(center.x, center.y, center.z, half.x, half.y, half.z)
+            repeat(capacities[i]) {
+                small.addDab(Vec3.ZERO, Vec3.UP, Vec3.RIGHT, Vec3.FORWARD, 0f, 0f, 0, black, black)
+            }
+            val model = uploadEntity("${name}_through_windows_$i", small, material, dynamic = true)
+            model.first.enabled = false
+            parent.addChild(model.first)
+            model
+        }
+        return OutdoorBatch(data, full, smaller, models)
     }
 
     private suspend fun mountWanderer(
@@ -232,20 +339,35 @@ object SceneHost {
         shared: SharedOilMaterials,
         onProgress: (Float, String) -> Unit,
     ): BuiltAuroraScene {
-        val t0 = SystemClock.elapsedRealtime()
-        val prep = withContext(Dispatchers.Default) {
-            AuroraSceneBuilder.prepare { p, label -> onProgress(p * 0.72f, label) }
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        var bakedVeil = false
+        val (prep, skyBitmap, groundBitmap) = withContext(Dispatchers.Default) {
+            val scene = async { AuroraSceneBuilder.prepare(shared.archive) { p, label -> onProgress(p * 0.72f, label) } }
+            val sky = async {
+                val image = SkyAndGroundTextures.auroraSky()
+                val layer = shared.archive.pixels("veil", 4096 * 1024) { IntArray(0) }
+                if (layer.isNotEmpty()) {
+                    glaze(image, layer)
+                    bakedVeil = true
+                }
+                image
+            }
+            val prepared = scene.await()
+            val ground = shared.archive.pixels("snow", 1024 * 1024) {
+                GroundPaint.auroraTerrainUnderpainting(prepared.terrain)
+            }
+            Triple(prepared, sky.await(), bitmap(ground, 1024))
         }
-        val t1 = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Aurora CPU prepare ${t1 - t0} ms")
+        val t1 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Aurora CPU prepare ${t1 - t0} ms")
         onProgress(0.76f, "上传 4K 极光画布到显存 · Uploading textures & strokes")
 
         // Opaque sky sphere MUST keep depthWrite = true in Full stage style!
-        val skyTex = TextureResource.create(prep.skyBitmap, srgbOption("aurora_sky_4k"))
-        prep.skyBitmap.recycle()
+        val skyTex = TextureResource.create(skyBitmap, srgbOption("aurora_sky_4k"))
+        skyBitmap.recycle()
         yield()
-        val groundTex = TextureResource.create(prep.groundBitmap, srgbOption("aurora_ground_2k"))
-        prep.groundBitmap.recycle()
+        val groundTex = TextureResource.create(groundBitmap, srgbOption("aurora_ground_2k"))
+        groundBitmap.recycle()
         yield()
 
         val skyMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
@@ -267,9 +389,13 @@ object SceneHost {
 
         val skyRoot = Entity().apply { setName("auroraSkyRoot") }
         skyRoot.addChild(uploadEntity("aurora_sky_dome", prep.skyDome, skyMat).first)
-        skyRoot.addChild(uploadEntity("aurora_veil_strokes", prep.auroraBodyStrokes, shared.glowAdditive).first)
-        val (auroraRaysEnt, auroraRaysMesh) = uploadEntity("aurora_rays_dyn", prep.auroraRaysDynamic, shared.glowAdditive, dynamic = true)
-        skyRoot.addChild(auroraRaysEnt)
+        if (BuildConfig.DEBUG) Log.i(TAG, "staticVeilBaked=$bakedVeil")
+        if (!bakedVeil) {
+            val fallback = withContext(Dispatchers.Default) { AuroraSceneBuilder.buildAuroraVeilStrokes() }
+            skyRoot.addChild(uploadEntity("aurora_veil_strokes", fallback, shared.glowAdditive).first)
+        }
+        val rays = outdoorBatch(skyRoot, "aurora_rays_dyn", prep.auroraRaysDynamic, shared.glowAdditive,
+            384, 768, 1056)
         val (skyWonderEnt, skyWonderMesh) = uploadEntity("aurora_sky_wonder_dyn", prep.skyWonderDynamic, shared.glowAdditive, dynamic = true)
         skyRoot.addChild(skyWonderEnt)
         onProgress(0.86f, "装载极地山峰、峡湾倒影与针叶林 · Mounting landscape")
@@ -298,8 +424,7 @@ object SceneHost {
         cabinCatEnt.addChild(uploadEntity("aurora_cabin_cat_strokes", prep.cabin.catStrokes, shared.impastoMasked).first)
         worldRoot.addChild(cabinCatEnt)
 
-        val (snowEnt, snowMesh) = uploadEntity("aurora_snow_flurry", prep.snowFlurryDynamic, shared.impastoMasked, dynamic = true)
-        worldRoot.addChild(snowEnt)
+        val snow = outdoorBatch(worldRoot, "aurora_snow_flurry", prep.snowFlurryDynamic, shared.impastoMasked, 192)
         val (hearthDustEnt, hearthDustMesh) = uploadEntity("aurora_hearth_dust_dyn", prep.hearthAndDustDynamic, shared.glowAdditive, dynamic = true)
         worldRoot.addChild(hearthDustEnt)
         val (smokeSteamEnt, smokeSteamMesh) = uploadEntity("aurora_smoke_steam_dyn", prep.smokeAndSteamDynamic, shared.impastoFading, dynamic = true)
@@ -308,8 +433,8 @@ object SceneHost {
         val (wandererRoot, wandererCloakEnt, wandererLanternEnt) = mountWanderer("aurora", prep.wanderer, shared)
         worldRoot.addChild(wandererRoot)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Aurora ready in $totalMs ms (CPU=${t1 - t0} ms, GPU upload=${totalMs - (t1 - t0)} ms)")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Aurora ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
         onProgress(1.0f, "极光画卷完成")
         return BuiltAuroraScene(
             terrain = prep.terrain,
@@ -323,11 +448,9 @@ object SceneHost {
             chimneyTop = prep.cabin.chimneyTop,
             mugSteamOrigin = prep.cabin.mugSteamOrigin,
             candlePositions = prep.cabin.candlePositions,
-            auroraRaysMesh = auroraRaysMesh,
-            auroraRaysBuilder = prep.auroraRaysDynamic,
+            rays = rays,
             raySeeds = prep.raySeeds,
-            snowFlurryMesh = snowMesh,
-            snowFlurryBuilder = prep.snowFlurryDynamic,
+            snow = snow,
             snowSeeds = prep.snowSeeds,
             skyWonderMesh = skyWonderMesh,
             skyWonderBuilder = prep.skyWonderDynamic,
@@ -347,19 +470,28 @@ object SceneHost {
         shared: SharedOilMaterials,
         onProgress: (Float, String) -> Unit,
     ): BuiltAutumnScene {
-        val t0 = SystemClock.elapsedRealtime()
-        val prep = withContext(Dispatchers.Default) {
-            AutumnSceneBuilder.prepare { p, label -> onProgress(p * 0.72f, label) }
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        val (prep, skyBitmap, groundBitmap) = withContext(Dispatchers.Default) {
+            val scene = async { AutumnSceneBuilder.prepare(shared.archive) { p, label -> onProgress(p * 0.72f, label) } }
+            val sky = async {
+                val image = SkyAndGroundTextures.autumnSky()
+                image
+            }
+            val prepared = scene.await()
+            val ground = shared.archive.pixels("leaves", 1024 * 1024) {
+                GroundPaint.autumnTerrainUnderpainting(prepared.terrain)
+            }
+            Triple(prepared, sky.await(), bitmap(ground, 1024))
         }
-        val t1 = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Autumn CPU prepare ${t1 - t0} ms")
+        val t1 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Autumn CPU prepare ${t1 - t0} ms")
         onProgress(0.76f, "上传 4K 秋林与清溪画布到显存 · Uploading forest canvas")
 
-        val skyTex = TextureResource.create(prep.skyBitmap, srgbOption("autumn_sky_4k"))
-        prep.skyBitmap.recycle()
+        val skyTex = TextureResource.create(skyBitmap, srgbOption("autumn_sky_4k"))
+        skyBitmap.recycle()
         yield()
-        val groundTex = TextureResource.create(prep.groundBitmap, srgbOption("autumn_ground_2k"))
-        prep.groundBitmap.recycle()
+        val groundTex = TextureResource.create(groundBitmap, srgbOption("autumn_ground_2k"))
+        groundBitmap.recycle()
         yield()
 
         val skyMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
@@ -406,8 +538,8 @@ object SceneHost {
         val (wandererRoot, wandererCloakEnt, _) = mountWanderer("autumn", prep.wanderer, shared)
         worldRoot.addChild(wandererRoot)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Autumn ready in $totalMs ms (CPU=${t1 - t0} ms, GPU upload=${totalMs - (t1 - t0)} ms)")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Autumn ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
         onProgress(1.0f, "秋日林海完成")
         return BuiltAutumnScene(
             terrain = prep.terrain,

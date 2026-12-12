@@ -1,9 +1,10 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.scene
 
-import android.graphics.Bitmap
 import com.riba2534.oilpaint3d.interaction.AutumnVortexState
 import com.riba2534.oilpaint3d.oil.*
-import com.riba2534.oilpaint3d.render.SkyAndGroundTextures
+import com.riba2534.oilpaint3d.render.PaintArchive
 import com.riba2534.oilpaint3d.render.StrokeMeshBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -51,8 +52,6 @@ object AutumnSceneBuilder {
 
     class Prepared(
         val terrain: AutumnTerrain,
-        val skyBitmap: Bitmap,
-        val groundBitmap: Bitmap,
         val skyDome: StrokeMeshBuilder,
         val terrainMesh: StrokeMeshBuilder,
         val leafCarpetStrokes: StrokeMeshBuilder,
@@ -75,24 +74,22 @@ object AutumnSceneBuilder {
         val dustSeeds: List<FallingLeafSeed>,
     )
 
-    suspend fun prepare(onProgress: (Float, String) -> Unit = { _, _ -> }): Prepared = coroutineScope {
+    suspend fun prepare(archive: PaintArchive = PaintArchive(), onProgress: (Float, String) -> Unit = { _, _ -> }): Prepared = coroutineScope {
         onProgress(0.06f, "铺陈金秋林径地形与清溪河床 · Laying the ground")
-        val skyDeferred = async(Dispatchers.Default) { SkyAndGroundTextures.autumnSky(4096, 2048) }
-        val terrain = AutumnTerrain(gridSize = 193)
+        val terrain = AutumnTerrain(gridSize = 193, archive = archive)
         val noise = NoiseTable.shared
         val sun = Atmosphere.AUTUMN.sunDir
         val spawn = terrain.spawn
         val focusY = spawn.y
 
         onProgress(0.24f, "并行绘制 4K 晨雾天空、清溪木桥、四类秋林、微距花菇与金色光柱 · Growing the wood")
-        val groundBmpDef = async(Dispatchers.Default) { SkyAndGroundTextures.autumnTerrainUnderpainting(terrain, 1024) }
-        val terrainMeshDef = async(Dispatchers.Default) { buildTerrainGrid(terrain, steps = 148) }
-        val leafCarpetDef = async(Dispatchers.Default) { buildLeafCarpet(terrain, noise, sun, focusY) }
-        val fernGrassDef = async(Dispatchers.Default) { buildFernsAndGrass(terrain, noise, focusY) }
-        val forestDef = async(Dispatchers.Default) { buildForest(terrain, sun, focusY) }
-        val streamBridgeDef = async(Dispatchers.Default) { buildStreamAndBridge(terrain, sun, focusY) }
-        val ecologyDef = async(Dispatchers.Default) { buildMacroForestEcology(terrain, sun, focusY) }
-        val sunbeamsDef = async(Dispatchers.Default) { buildVolumetricSunbeams(terrain, sun) }
+        val terrainMeshDef = async(Dispatchers.Default) { archive.mesh("autumn_terrainMesh") { buildTerrainGrid(terrain, steps = 148) } }
+        val leafCarpetDef = async(Dispatchers.Default) { archive.mesh("autumn_leafCarpet") { buildLeafCarpet(terrain, noise, sun, focusY) } }
+        val fernGrassDef = async(Dispatchers.Default) { archive.mesh("autumn_fernGrass") { buildFernsAndGrass(terrain, noise, focusY) } }
+        val forestDef = async(Dispatchers.Default) { archive.triple("autumn_forest") { buildForest(terrain, sun, focusY) } }
+        val streamBridgeDef = async(Dispatchers.Default) { archive.pair("autumn_streamBridge") { buildStreamAndBridge(terrain, sun, focusY) } }
+        val ecologyDef = async(Dispatchers.Default) { archive.pair("autumn_ecology") { buildMacroForestEcology(terrain, sun, focusY) } }
+        val sunbeamsDef = async(Dispatchers.Default) { archive.mesh("autumn_sunbeams") { buildVolumetricSunbeams(terrain, sun) } }
         val wandererDef = async(Dispatchers.Default) { WandererBuilder.build(SceneId.AUTUMN) }
 
         val skyDome = StrokeMeshBuilder(2600).apply {
@@ -125,7 +122,7 @@ object AutumnSceneBuilder {
         onProgress(0.96f, "笔触就绪 · First strokes")
 
         Prepared(
-            terrain, skyDeferred.await(), groundBmpDef.await(), skyDome, terrainMeshDef.await(),
+            terrain, skyDome, terrainMeshDef.await(),
             leafCarpetDef.await(), fernGrassDef.await(), trunksSolid, barkStrokes, canopyStrokes,
             streamBridgeSolid, streamBridgeStrokes, ecologySolid, ecologyStrokes,
             sunbeamsDef.await(), fallingLeaves, livingDyn, sunbeamDustDyn,
@@ -725,14 +722,14 @@ object AutumnSceneBuilder {
         val noise = NoiseTable.shared
 
         // 1) Continuous shimmering Monet-style reflective autumn stream surface ribbon
-        val samples = 68
-        val cols = 5
+        val samples = 144
+        val cols = 9
         val waterBase = solids.vertexCount
         for (i in 0..samples) {
             val u = i.toFloat() / samples
             val (center, dir) = terrain.sampleStream(u)
             val right = Vec2(-dir.y, dir.x)
-            val halfW = AutumnTerrain.STREAM_HALF_W * (0.88f + 0.24f * sin(u * 11f + 0.5f))
+            val halfW = terrain.streamWidth(u)
             for (cIdx in 0 until cols) {
                 val frac = (cIdx.toFloat() / (cols - 1)) * 2f - 1f
                 val wx = center.x + right.x * frac * halfW
@@ -745,13 +742,13 @@ object AutumnSceneBuilder {
                 val goldReflect = Rgb(0.94f, 0.64f, 0.16f).mix(Rgb(0.98f, 0.84f, 0.36f), edge * 0.5f)
                 val col = OilColor.varnish(
                     OilColor.autumnCorridorHaze(
-                        deepPool.mix(goldReflect, 0.30f + 0.55f * lit),
+                        deepPool.mix(goldReflect, .07f + lit * (.12f + .18f * noise.b(wx * .47f, wz))),
                         Vec3(wx, wy, wz),
                         terrain.corridorDistAt(wx, wz),
                         focusY,
                     )
                 )
-                solids.addVertex(wx, wy, wz, 0f, 1f, 0f, (frac + 1f) * 0.5f, u * 12f, col)
+                solids.addVertex(wx, wy, wz, .015f, 1f, .013f, (frac + 1f) * 0.5f, u * 12f, col)
             }
         }
         for (i in 0 until samples) {
@@ -764,12 +761,40 @@ object AutumnSceneBuilder {
             }
         }
 
+        // Wet, dark edge eases the sloping ribbon up into the mossy banks.
+        for (side in listOf(-1f, 1f)) {
+            val first = solids.vertexCount
+            for (i in 0..samples) {
+                val u = i.toFloat() / samples
+                val (p, dir) = terrain.sampleStream(u)
+                for (step in 0..3) {
+                    val off = side * (terrain.streamWidth(u) + (step - 1) * .56f)
+                    val x = p.x - dir.y * off
+                    val z = p.y + dir.x * off
+                    val y = terrain.streamWaterHeightAt(x, z)
+                    val height = when (step) {
+                        0 -> y - .25f
+                        1 -> y + .018f
+                        2 -> max(y + .11f, terrain.groundHeightAt(x, z))
+                        else -> terrain.groundHeightAt(x, z) - .14f
+                    }
+                    val col = if (step < 2) Rgb(.10f, .21f, .24f) else Rgb(.31f, .42f, .15f)
+                    solids.addVertex(x, height, z, 0f, 1f, 0f, u, step / 3f,
+                        col * (.65f + noise.g(x, z) * .6f))
+                    if (i > 0 && step > 0) {
+                        val d = first + i * 4 + step
+                        solids.addQuadIndices(d - 5, d - 4, d, d - 1)
+                    }
+                }
+            }
+        }
+
         // 2) 1,050 static Monet water-reflection & bank-ripple impasto brushstrokes
         repeat(1050) { i ->
             val u = rng.nextFloat()
             val (center, dir) = terrain.sampleStream(u)
             val right = Vec2(-dir.y, dir.x)
-            val halfW = AutumnTerrain.STREAM_HALF_W * (0.88f + 0.24f * sin(u * 11f + 0.5f))
+            val halfW = terrain.streamWidth(u)
             val lat = (rng.nextFloat() * 2f - 1f) * halfW * 0.94f
             val wx = center.x + right.x * lat
             val wz = center.y + right.y * lat
@@ -789,9 +814,9 @@ object AutumnSceneBuilder {
             val c2 = OilColor.varnish(OilColor.autumnCorridorHaze((shaded * 1.24f).clamp01Rgb(), pos, cd, focusY))
             val flowDir = Vec3(dir.x + (r4.y - 0.5f) * 0.22f, 0f, dir.y + (r4.z - 0.5f) * 0.22f).normalized()
             strokes.addSurfaceDab(
-                pos, Vec3.UP, flowDir,
-                heightOffset = 0.018f + 0.014f * r4.w,
-                width = 0.16f + 0.24f * r4.y,
+                pos, terrain.streamNormal, flowDir,
+                heightOffset = .002f + .004f * r4.w,
+                width = .045f + .15f * r4.y,
                 length = 0.58f + 0.85f * r4.z,
                 cell = if (i % 3 == 0) 6 else (i % 3),
                 c1 = c1, c2 = c2,
@@ -815,13 +840,23 @@ object AutumnSceneBuilder {
             val lit = terrain.woodSunAt(rx, ry + 0.4f, rz)
             val cd = terrain.corridorDistAt(rx, rz)
             val rCenter = Vec3(rx, ry + rad * 0.26f, rz)
-            solids.addSphere(rCenter, rad, 5, 8) { wp, wn ->
-                val wet = smoothstep(ry + 0.22f, ry - 0.02f, wp.y)
+            val waterY = terrain.streamWaterHeightAt(rx, rz)
+            // Irregular, compressed slabs. Anchor the moss to that same contour.
+            fun facet(n: Vec3): Vec3 {
+                val edge = 1f + .14f * sin(5f * n.z + rx) * sin(4f * n.x + rz)
+                val top = min(.74f + .14f * n.x, n.y)
+                return Vec3(n.x * edge * (1.12f + .21f * sin(rz)), top * (.69f + .16f * cos(rx)),
+                    (n.z + .21f * n.x) * edge * .84f)
+            }
+            solids.addSphere(rCenter, rad, 10, 12, deform = ::facet) { wp, wn ->
+                val wet = smoothstep(waterY + .19f, waterY + .012f, wp.y)
                 val stoneBase = OilColor.paint3(Rgb(0.58f, 0.54f, 0.48f), Rgb(0.32f, 0.30f, 0.32f), Rgb(0.14f, 0.13f, 0.18f), lit * clamp01(wn.dot(sun) * 0.8f + 0.35f), noise.r(wp.x, wp.z))
-                var col = stoneBase * lerp(1f, 0.62f, wet)
-                if (wn.y > 0.32f) {
+                val grain = noise.b(wp.x * 13f, wp.z * 13f)
+                var col = stoneBase * lerp(1f, .56f, wet) + Rgb(.035f, .07f, .10f) * wet
+                col += Rgb(.33f, .52f, .58f) * (smoothstep(.096f, 0f, abs(wp.y - waterY - .045f)) * grain)
+                if (wn.y + grain * .3f > .31f) {
                     val moss = OilColor.paint3(Rgb(0.46f, 0.64f, 0.18f), Rgb(0.20f, 0.36f, 0.12f), Rgb(0.08f, 0.16f, 0.10f), lit, 0.5f)
-                    col = col.mix(moss, smoothstep(0.32f, 0.78f, wn.y) * (0.45f + 0.45f * noise.g(rx * 0.7f, rz * 0.7f)))
+                    col = col.mix(moss, smoothstep(.28f, .82f, wn.y + grain * .26f) * (0.45f + 0.45f * noise.g(rx * 0.7f, rz * 0.7f)))
                 }
                 OilColor.varnish(OilColor.autumnCorridorHaze(col, wp, cd, focusY))
             }
@@ -829,7 +864,7 @@ object AutumnSceneBuilder {
             repeat(5) { k ->
                 val a = (k / 5f) * TAU + rng.nextFloat() * 0.5f
                 val wn = Vec3(cos(a) * 0.48f, 0.88f, sin(a) * 0.48f).normalized()
-                val wp = rCenter + wn * (rad * 0.96f)
+                val wp = rCenter + facet(wn) * (rad * 1.005f)
                 val mossy = k < 3
                 val colRaw = if (mossy) {
                     OilColor.paint3(Rgb(0.52f, 0.72f, 0.20f), Rgb(0.22f, 0.40f, 0.13f), Rgb(0.09f, 0.18f, 0.10f), lit, rng.nextFloat())
@@ -837,7 +872,7 @@ object AutumnSceneBuilder {
                     OilColor.paint3(Rgb(0.64f, 0.58f, 0.50f), Rgb(0.34f, 0.32f, 0.34f), Rgb(0.15f, 0.14f, 0.20f), lit, rng.nextFloat())
                 }
                 val c1 = OilColor.varnish(OilColor.autumnCorridorHaze(OilColor.jitter(colRaw, rng.nextFloat(), rng.nextFloat(), rng.nextFloat(), 0.28f), wp, cd, focusY))
-                strokes.addSurfaceDab(wp, wn, Vec3(-sin(a), 0f, cos(a)), 0.015f, rad * 0.62f, rad * 0.98f, if (mossy) 4 else 1, c1, (c1 * 1.22f).clamp01Rgb())
+                strokes.addSurfaceDab(wp, wn, Vec3(-sin(a), 0f, cos(a)), 0.006f, rad * 0.36f, rad * 0.57f, if (mossy) 4 else 1, c1, (c1 * 1.22f).clamp01Rgb())
             }
         }
 
@@ -860,7 +895,11 @@ object AutumnSceneBuilder {
 
         fun bridgeWoodCol(wp: Vec3, wn: Vec3, tone: Float, r: Float): Rgb {
             val lit = terrain.woodSunAt(wp.x, wp.y + 0.4f, wp.z) * clamp01(wn.dot(sun) * 0.95f + 0.36f)
-            val c = OilColor.paint3(Rgb(0.76f, 0.50f, 0.24f), Rgb(0.42f, 0.25f, 0.14f), Rgb(0.17f, 0.10f, 0.12f), lit, r) * tone
+            val low = smoothstep(.32f, .0f, wp.y - terrain.streamWaterHeightAt(wp.x, wp.z))
+            val graze = .19f * clamp01(wn.dot(Vec3(.85f, .35f, .39f)) + .21f)
+            val dry = OilColor.paint3(Rgb(.85f, .57f, .29f), Rgb(.51f, .31f, .17f),
+                Rgb(.32f, .17f, .10f), lit + graze, r) * tone + Rgb(.1f, .05f, .017f)
+            val c = dry.mix(Rgb(.18f, .21f, .22f), low * .74f)
             return OilColor.varnish(OilColor.autumnCorridorHaze(c, wp, cdBridge, focusY))
         }
 
@@ -918,9 +957,64 @@ object AutumnSceneBuilder {
             val rv = side * (halfW - 0.06f)
             // Vertical timber posts with chamfered post caps
             for ((pi, pu) in postUs.withIndex()) {
-                val bot = bridgePt(pu, rv, -0.15f)
+                val foot = bridgePt(pu, rv)
+                val bot = if (pi in 1..2) foot.copy(y = terrain.streamWaterHeightAt(foot.x, foot.z) - .36f)
+                    else bridgePt(pu, rv, -.28f)
+                if (pi in 1..2) {
+                    val current = Vec3(.92f, 0f, .39f)
+                    val across = Vec3(-.39f, 0f, .92f)
+                    val waterLevel = terrain.streamWaterHeightAt(foot.x, foot.z)
+                    val ring = foot.copy(y = waterLevel + .037f)
+                    solids.addTube(listOf(ring - Vec3.UP * .30f, ring, ring + Vec3.UP * .045f),
+                        listOf(.10f, .102f, .081f), 9) { pos, normal, _, _ ->
+                        val glint = clamp01(normal.dot(sun) + .51f)
+                        Rgb(.092f, .143f, .14f).mix(Rgb(.7f, .62f, .34f), glint * smoothstep(waterLevel, waterLevel + .074f, pos.y))
+                    }
+                    for (bank in -1..1 step 2) {
+                        for (j in 0..11) {
+                            val t = (j - 4f) * .11f
+                            val p = foot + current * t + across * (bank * (.115f + .24f * smoothstep(-.4f, .8f, t)))
+                            val foam = p.copy(y = terrain.streamWaterHeightAt(p.x, p.z) + .012f)
+                            strokes.addSurfaceDab(foam, terrain.streamNormal, current + across * (bank * .28f), .001f,
+                                .041f + .013f * sin(j.toFloat()), .19f, 2, Rgb(.32f, .70f, .75f), Rgb(.94f, .94f, .74f))
+                            val ripple = foam + across * (bank * (.094f + .017f * sin(j * 1.8f)))
+                            strokes.addSurfaceDab(ripple, terrain.streamNormal, current + across * (bank * .31f),
+                                .005f, .073f, .14f, 1, Rgb(.086f, .28f, .35f), Rgb(.22f, .46f, .53f))
+                        }
+                    }
+                }
                 val top = bridgePt(pu, rv, 1.04f)
-                solids.addTube(listOf(bot, top), listOf(0.082f, 0.074f), 6) { wp, wn, _, _ -> bridgeWoodCol(wp, wn, 0.88f, 0.5f) }
+                if (pi in 1..2) {
+                    // Separate damp foot, dry grain, deck shadow and upper rail.
+                    // Two end colours alone smeared the wet tint over the full post.
+                    val water = foot.copy(y = terrain.streamWaterHeightAt(foot.x, foot.z))
+                    val rings = listOf(bot, water + Vec3.UP * .08f, water + Vec3.UP * .22f,
+                        foot - Vec3.UP * .16f, foot, top)
+                    solids.addTube(rings, listOf(.084f, .082f, .081f, .08f, .078f, .074f), 9) { wp, n, _, angle ->
+                        val grain = .94f + .115f * cos(angle * 4f + pi)
+                        bridgeWoodCol(wp, n, grain, .54f)
+                    }
+                    // Fit narrow bristles on each flat face of the taper.
+                    for (face in 0 until 9) {
+                        val angle = .291457f - (face + .5f) * TAU / 9f
+                        val n = Vec3(cos(angle), 0f, sin(angle))
+                        val along = Vec3(-n.z, 0f, n.x)
+                        for (k in 0..3) {
+                            val seed = face * 7f + k * 2.7f + pu
+                            val h = .168f + .103f * k + .038f * sin(seed)
+                            val p = water + Vec3.UP * h + n * .079f + along * (.012f * cos(seed * .7f))
+                            val c = bridgeWoodCol(p, n, 1f, .45f)
+                            val tip = if (k == 0) Rgb(.31f, .39f, .34f) else Rgb(.84f, .54f, .27f)
+                            strokes.addSurfaceDab(p, n, Vec3.UP + along * (.028f * sin(seed)), .001f,
+                                .009f + .006f * (1f + cos(seed)), .147f + .05f * sin(seed),
+                                if (k % 2 == 0) 6 else 1, c * .77f, c.mix(tip, .46f))
+                        }
+                    }
+                } else {
+                    solids.addTube(listOf(bot, top), listOf(.082f, .074f), 6) { wp, wn, _, _ ->
+                        bridgeWoodCol(wp, wn, .88f, .5f)
+                    }
+                }
                 solids.addBox(top + Vec3(0f, 0.03f, 0f), 0.19f, 0.065f, 0.19f, rotY = bYaw) { wp, wn -> bridgeWoodCol(wp, wn, 1.02f, 0.5f) }
                 // Sculptural bark/grain dabs on each post
                 repeat(4) { k ->
@@ -1370,14 +1464,9 @@ object AutumnSceneBuilder {
         for (i in 0 until STREAM_DRIFT_LEAF_COUNT) {
             val s = streamSeeds[i]
             val u = fract(s.u0 + time * s.speed)
-            val (c2, dir2) = terrain.sampleStream(u)
-            val r2 = Vec2(-dir2.y, dir2.x)
-            val halfW = AutumnTerrain.STREAM_HALF_W * (0.86f + 0.22f * sin(u * 11f + 0.5f))
-            val meander = sin(time * 1.4f + s.seed) * 0.18f
-            val wx = c2.x + r2.x * (s.lateral + meander) * halfW * 0.78f
-            val wz = c2.y + r2.y * (s.lateral + meander) * halfW * 0.78f
-            val wy = terrain.streamWaterHeightAt(wx, wz) + 0.032f
-            val pos = Vec3(wx, wy, wz)
+            val meander = sin(time * 1.4f + s.seed) * .11f
+            val pos = terrain.flowPoint(u, (s.lateral + meander) * .80f, s.lateral * .80f)
+            val (wx, wy, wz) = pos
             val fade = smoothstep(0f, 0.05f, u) * (1f - smoothstep(0.94f, 1f, u))
             val lit = terrain.woodSunAt(wx, wy + 0.25f, wz)
             val spin = time * (1.2f + (i % 3) * 0.55f) + s.seed
@@ -1389,19 +1478,15 @@ object AutumnSceneBuilder {
             } * (0.55f + 0.55f * lit)
             val c1 = OilColor.varnish(leafCol.clamp01Rgb())
             val c2Col = OilColor.varnish((leafCol * 1.24f).clamp01Rgb())
-            b.addSurfaceDab(pos, Vec3.UP, dir, 0.008f, s.size * fade, s.size * 1.38f * fade, 4 + (i % 2), c1, c2Col)
+            b.addSurfaceDab(pos, terrain.streamNormal, dir, .016f, s.size * fade, s.size * 1.38f * fade, 4 + (i % 2), c1, c2Col)
         }
 
         // 3) 150 Animated Shimmering Golden-Amber Stream Current Strokes flowing continuously downstream!
         for (i in 0 until STREAM_FLOW_STROKE_COUNT) {
             val s = streamSeeds[STREAM_DRIFT_LEAF_COUNT + i]
             val u = fract(s.u0 + time * s.speed)
-            val (c2, dir2) = terrain.sampleStream(u)
-            val r2 = Vec2(-dir2.y, dir2.x)
-            val halfW = AutumnTerrain.STREAM_HALF_W * (0.86f + 0.22f * sin(u * 11f + 0.5f))
-            val wx = c2.x + r2.x * s.lateral * halfW * 0.86f
-            val wz = c2.y + r2.y * s.lateral * halfW * 0.86f
-            val wy = terrain.streamWaterHeightAt(wx, wz) + 0.024f
+            val pos = terrain.flowPoint(u, s.lateral * .86f)
+            val (wx, wy, wz) = pos
             val fade = smoothstep(0f, 0.06f, u) * (1f - smoothstep(0.92f, 1f, u))
             val lit = terrain.woodSunAt(wx, wy + 0.25f, wz)
             val ripplePulse = 0.78f + 0.22f * sin(time * 3.8f + s.seed)
@@ -1413,8 +1498,8 @@ object AutumnSceneBuilder {
             } * ripplePulse
             val c1 = OilColor.varnish(rawCol.clamp01Rgb())
             val c2Col = OilColor.varnish((rawCol * 1.25f).clamp01Rgb())
-            val flow3 = Vec3(dir2.x, 0f, dir2.y)
-            b.addSurfaceDab(Vec3(wx, wy, wz), Vec3.UP, flow3, 0.006f, 0.11f * fade, s.size * fade, if (s.kind == 2) 6 else 0, c1, c2Col)
+            val flow3 = (terrain.flowPoint(min(1f, u + .002f), s.lateral * .86f) - pos).normalized()
+            b.addSurfaceDab(pos, terrain.streamNormal, flow3, .009f, .075f * fade, s.size * fade, if (s.kind == 2) 6 else 0, c1, c2Col)
         }
     }
 
@@ -1499,13 +1584,8 @@ object AutumnSceneBuilder {
             }
             val s = seeds[SUNBEAM_DUST_COUNT + i]
             val u = 0.08f + 0.84f * s.rx
-            val (c2, dir2) = terrain.sampleStream(u)
-            val r2 = Vec2(-dir2.y, dir2.x)
-            val lat = (s.ry * 2f - 1f) * AutumnTerrain.STREAM_HALF_W * 0.72f
-            val wx = c2.x + r2.x * lat
-            val wz = c2.y + r2.y * lat
-            val wy = terrain.streamWaterHeightAt(wx, wz) + 0.045f
-            val pos = Vec3(wx, wy, wz)
+            val pos = terrain.flowPoint(u, (s.ry * 2f - 1f) * .70f) + Vec3.UP * .026f
+            val (wx, wy, wz) = pos
             val lit = terrain.woodSunAt(wx, wy + 0.3f, wz)
             val glint = (0.5f + 0.5f * sin(time * (3.6f + 4.2f * s.rz) + i * 2.3f)).pow(3f)
             val col = Rgb(1.00f, 0.92f, 0.58f) * (0.72f * glint * (0.35f + 0.65f * lit))

@@ -1,5 +1,7 @@
 package com.riba2534.abyssalgarden.garden
 
+import com.riba2534.abyssalgarden.DEBUG_DIAGNOSTICS
+
 /**
  * Pure-Kotlin, zero-allocation controller input data models plus thread-safe action latch
  * that preserves fast inter-frame button presses and automatically zeros stale inputs on
@@ -204,7 +206,7 @@ class ControllerActionLatch(
         rStickPressed: Boolean,
     ) {
         synchronized(lock) {
-            totalCallbacks++
+            if (DEBUG_DIAGNOSTICS) totalCallbacks++
             lastUpdateNanos = nowNanos
 
             val safeLTrig = clamp(lTriggerVal, 0f, 1f)
@@ -255,10 +257,12 @@ class ControllerActionLatch(
     /** Copies the latest input snapshot into [out] and drains all latched edges. */
     fun drainInto(nowNanos: Long, out: ControllerFrameInput) {
         synchronized(lock) {
-            out.callbackCount = totalCallbacks
+            if (DEBUG_DIAGNOSTICS) out.callbackCount = totalCallbacks
             val hasData = lastUpdateNanos != Long.MIN_VALUE
             val ageNanos = if (hasData) (nowNanos - lastUpdateNanos).coerceAtLeast(0L) else Long.MAX_VALUE
-            out.actionAgeSec = if (hasData) ageNanos * 1e-9f else Float.POSITIVE_INFINITY
+            if (DEBUG_DIAGNOSTICS) {
+                out.actionAgeSec = if (hasData) ageNanos * 1e-9f else Float.POSITIVE_INFINITY
+            }
             val fresh = hasData && ageNanos <= staleTimeoutNanos
             out.actionsFresh = fresh
 

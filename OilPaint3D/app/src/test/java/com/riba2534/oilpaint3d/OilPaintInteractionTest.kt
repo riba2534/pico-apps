@@ -272,7 +272,7 @@ class OilPaintInteractionTest {
             assertNotNull(next)
             visited.add(next!!.second.id)
         }
-        assertEquals(listOf("ridge", "cabin", "inside", "overlook", "ridge"), visited)
+        assertEquals(listOf("ridge", "cabin", "inside", "easel", "overlook", "ridge"), visited)
 
         // Move to cabin, wander 5m away -> reset returns to cabin; reset again at cabin -> returns to ridge origin
         val cabinVp = aurora.viewpoints[1]
@@ -345,7 +345,7 @@ class OilPaintInteractionTest {
             brush.tryEmit(SceneId.AURORA, Vec3(x, 224f, 300f), Quat.IDENTITY, Vec3(1.1f, 0.2f, 0f), eye, 0.9f)
         }
         assertEquals("strictly bounded by ring buffer capacity", 192, brush.activeCount)
-        assertEquals(350L, brush.totalEmitted)
+        assertEquals("two overlapping dabs per 11 cm sample at this speed", 700L, brush.totalEmitted)
 
         // Fixed vertex count invariant for RawMeshFactory.updateDynamicVertices
         brush.writeToMesh(builder, eye, initial = true)
@@ -454,6 +454,29 @@ class OilPaintInteractionTest {
     // --------------------------------------------------------- 6. Disconnect, Reconnect, NaN Safety & Telemetry
 
     @Test
+    fun releaseNeverFormatsControllerDetailsEvenWithAnInjectedSink() {
+        val logs = mutableListOf<String>()
+        val telemetry = DiagnosticTelemetry { _, msg -> logs += msg }
+        val snapshot = DualControllerSnapshot(
+            leftAction = HandActionSnapshot(.31f, -.25f, .36f, gripValue = .47f),
+            rightAction = HandActionSnapshot(-.45f, .72f, .81f, gripValue = .91f),
+            leftPose = HandPoseSnapshot(true, Vec3(.321f, 1.234f, -.432f), Quat.IDENTITY),
+            rightPose = HandPoseSnapshot(true),
+        )
+        repeat(60) {
+            telemetry.record(.05f, SceneId.AURORA, TurnMode.SNAP_30, snapshot, 0f, WandVisualMode.IDLE, 0, false)
+        }
+        if (BuildConfig.DEBUG) {
+            assertEquals(2, logs.size)
+            assertTrue(logs.all { "LStick=(0.31,-0.25) RStick=(-0.45,0.72)" in it })
+            assertTrue(logs.all { "trig=(0.36,0.81) grip=(0.47,0.91)" in it })
+            assertTrue(logs.none { "1.234" in it })
+        } else {
+            assertTrue("Release must never reach the supplied sink", logs.isEmpty())
+        }
+    }
+
+    @Test
     fun coordinatorSurvivesNaNDisconnectReconnectAndRateLimitsDiagnostics() {
         val logs = mutableListOf<Pair<String, String>>()
         val coord = InteractionCoordinator(
@@ -496,8 +519,9 @@ class OilPaintInteractionTest {
         assertTrue(outNan.moveInput.moveX.isFinite() && outNan.moveInput.moveY.isFinite())
         assertTrue(outNan.moveInput.turnX.isFinite() && outNan.moveInput.stepBackDelta.isFinite())
         assertTrue(outNan.snapTurnRad.isFinite() && outNan.lanternBoost.isFinite())
-        assertEquals("first sample logged immediately", 1, logs.size)
-        assertEquals("OilPaintInput", logs[0].first)
+        fun expected(debugCount: Int) = if (BuildConfig.DEBUG) debugCount else 0
+        assertEquals("first sample logged immediately in debug", expected(1), logs.size)
+        if (BuildConfig.DEBUG) assertEquals("OilPaintInput", logs[0].first)
 
         // 2) Stale disconnected controller with stuck stick/trigger must produce zero movement & zero sprint
         val staleDisc = DualControllerSnapshot(
@@ -514,7 +538,7 @@ class OilPaintInteractionTest {
         assertEquals(0f, outDisc.moveInput.moveX, 1e-6f)
         assertEquals(0f, outDisc.moveInput.moveY, 1e-6f)
         assertFalse("stale disconnected grip does not sprint", outDisc.moveInput.sprint)
-        assertEquals("state transition logs immediately", 2, logs.size)
+        assertEquals("state transition logs immediately in debug", expected(2), logs.size)
 
         // 3) Reconnect wakes cleanly with grip sprint & fresh telemetry transition log
         val reconn = DualControllerSnapshot(
@@ -531,18 +555,20 @@ class OilPaintInteractionTest {
         assertTrue("reconnected left stick resumes movement", outReconn.moveInput.moveY > 0.5f)
         assertTrue("grip analog > 0.55 activates sprint", outReconn.moveInput.sprint)
         assertTrue(outReconn.leftConnected && outReconn.rightConnected)
-        assertEquals("reconnect transition logged immediately", 3, logs.size)
+        assertEquals("reconnect transition logged immediately in debug", expected(3), logs.size)
 
         // 4) Steady-state telemetry stays rate-limited for < 2.5s and logs once after >= 2.5s
         repeat(20) {
             coord.update(0.05f, SceneId.AURORA, Vec3(0f, 224f, 300f), Vec3(0f, 1.5f, 0f), 0f, 0f, 5.3f, false, StagePanelPose(), reconn)
         }
-        assertEquals("still rate-limited at 1.0s", 3, logs.size)
+        assertEquals("still rate-limited at 1.0s", expected(3), logs.size)
         repeat(40) {
             coord.update(0.05f, SceneId.AURORA, Vec3(0f, 224f, 300f), Vec3(0f, 1.5f, 0f), 0f, 0f, 5.3f, false, StagePanelPose(), reconn)
         }
-        assertEquals("emits periodic diagnostic after 2.5s", 4, logs.size)
-        assertTrue("diagnostic includes turn & wand status", logs.last().second.contains("turn=SNAP_30") && logs.last().second.contains("L=conn R=conn"))
+        assertEquals("emits periodic diagnostic after 2.5s in debug", expected(4), logs.size)
+        if (BuildConfig.DEBUG) {
+            assertTrue("diagnostic includes turn & wand status", logs.last().second.contains("turn=SNAP_30") && logs.last().second.contains("L=conn R=conn"))
+        }
 
         // 5) Continuous haptic queue enforces rate limit while discrete events pass immediately
         val q = HapticAndAudioQueue()

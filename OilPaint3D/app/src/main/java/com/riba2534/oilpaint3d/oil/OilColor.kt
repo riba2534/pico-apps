@@ -1,3 +1,5 @@
+// Includes adaptations of Oil paint by @blendi, Copyright (c) 2026 Patch (MIT).
+// See assets/THIRD_PARTY_NOTICES.txt and assets/licenses/Patch-MIT.txt.
 package com.riba2534.oilpaint3d.oil
 
 import kotlin.math.abs
@@ -52,7 +54,7 @@ data class Atmosphere(
 }
 
 /**
- * Exact 1:1 port of the original oil-painting shading, broken-colour jitter, atmospheric mist,
+ * Kotlin adaptation of the original oil-painting shading, broken-colour jitter, atmospheric mist,
  * lantern warm light transfer, snow/rock/aurora/autumn palettes, and varnish roll-off curve.
  */
 object OilColor {
@@ -66,23 +68,53 @@ object OilColor {
     /** Broken colour via Rodrigues hue twist + saturation + value variation (`jitter`). */
     fun jitter(c: Rgb, rx: Float, ry: Float, rz: Float, amount: Float): Rgb {
         val a = (ry - 0.5f) * 0.9f * amount
-        val ca = cos(a)
-        val sa = sin(a)
+        return jitterWith(c, cos(a), sin(a), 1f + (rz - 0.5f) * 0.7f * amount,
+            1f + (rx - 0.5f) * 0.5f * amount)
+    }
+
+    /** A moving stroke keeps its seed and pigment twist for the whole scene. */
+    internal class FixedJitter(rx: Float, ry: Float, rz: Float, amount: Float) {
+        private val angle = (ry - 0.5f) * 0.9f * amount
+        private val ca = cos(angle)
+        private val sa = sin(angle)
+        private val sat = 1f + (rz - 0.5f) * 0.7f * amount
+        private val value = 1f + (rx - 0.5f) * 0.5f * amount
+
+        fun apply(c: Rgb) = jitterWith(c, ca, sa, sat, value)
+
+        fun curtainInto(out: FloatArray, offset: Int, s: Float, intensity: Float, base: Rgb? = null) {
+            val t = footBoost(s, intensity)
+            if (base != null) write(out, offset, base.r, base.g, base.b, t)
+            else curtainBase(s) { r, g, b -> write(out, offset, r, g, b, t) }
+        }
+
+        private fun write(out: FloatArray, offset: Int, r: Float, g: Float, b: Float, t: Float) {
+            jitterWith(lerp(r, .38f, t), lerp(g, 1f, t), lerp(b, .36f, t), ca, sa, sat, value) { red, green, blue ->
+                out[offset] = red
+                out[offset + 1] = green
+                out[offset + 2] = blue
+            }
+        }
+    }
+
+    private fun jitterWith(c: Rgb, ca: Float, sa: Float, sat: Float, valMul: Float): Rgb =
+        jitterWith(c.r, c.g, c.b, ca, sa, sat, valMul, ::Rgb)
+
+    private inline fun <T> jitterWith(red: Float, green: Float, blue: Float, ca: Float, sa: Float,
+                                      sat: Float, valMul: Float, emit: (Float, Float, Float) -> T): T {
         val k = 0.57735027f
-        val dotKc = k * (c.r + c.g + c.b)
-        val cx = k * c.b - k * c.g
-        val cy = k * c.r - k * c.b
-        val cz = k * c.g - k * c.r
-        var rr = c.r * ca + cx * sa + k * dotKc * (1f - ca)
-        var gg = c.g * ca + cy * sa + k * dotKc * (1f - ca)
-        var bb = c.b * ca + cz * sa + k * dotKc * (1f - ca)
+        val dotKc = k * (red + green + blue)
+        val cx = k * blue - k * green
+        val cy = k * red - k * blue
+        val cz = k * green - k * red
+        var rr = red * ca + cx * sa + k * dotKc * (1f - ca)
+        var gg = green * ca + cy * sa + k * dotKc * (1f - ca)
+        var bb = blue * ca + cz * sa + k * dotKc * (1f - ca)
         val lum = rr * 0.3f + gg * 0.59f + bb * 0.11f
-        val sat = 1f + (rz - 0.5f) * 0.7f * amount
         rr = lum + (rr - lum) * sat
         gg = lum + (gg - lum) * sat
         bb = lum + (bb - lum) * sat
-        val valMul = 1f + (rx - 0.5f) * 0.5f * amount
-        return Rgb(max(0f, rr * valMul), max(0f, gg * valMul), max(0f, bb * valMul))
+        return emit(max(0f, rr * valMul), max(0f, gg * valMul), max(0f, bb * valMul))
     }
 
     fun airColour(dir: Vec3, atm: Atmosphere): Rgb {
@@ -232,13 +264,26 @@ object OilColor {
         return Rgb(0.08f, 0.60f, 0.38f) * ((band + low) * smoothstep(1.7f, 0.4f, abs(az)) * glow)
     }
 
-    fun curtainColour(s: Float, intensity: Float): Rgb {
-        var c = Rgb(0.05f, 0.92f, 0.45f).mix(Rgb(0.03f, 0.55f, 0.62f), smoothstep(0.18f, 0.50f, s))
-        c = c.mix(Rgb(0.50f, 0.20f, 0.82f), smoothstep(0.45f, 0.80f, s))
-        c = c.mix(Rgb(0.78f, 0.20f, 0.55f), smoothstep(0.80f, 1.10f, s))
-        val footBoost = (1f - smoothstep(0f, 0.16f, s)) * smoothstep(0.30f, 0.85f, intensity)
-        return c.mix(Rgb(0.38f, 1.00f, 0.36f), footBoost)
+    internal fun curtainBase(s: Float) = curtainBase(s, ::Rgb)
+
+    private inline fun <T> curtainBase(s: Float, emit: (Float, Float, Float) -> T): T {
+        val a = smoothstep(.18f, .50f, s)
+        val b = smoothstep(.45f, .80f, s)
+        val c = smoothstep(.80f, 1.10f, s)
+        return emit(
+            lerp(lerp(lerp(.05f, .03f, a), .50f, b), .78f, c),
+            lerp(lerp(lerp(.92f, .55f, a), .20f, b), .20f, c),
+            lerp(lerp(lerp(.45f, .62f, a), .82f, b), .55f, c),
+        )
     }
+
+    fun curtainColour(s: Float, intensity: Float): Rgb = curtainColour(s, intensity, curtainBase(s))
+
+    private fun footBoost(s: Float, intensity: Float) =
+        (1f - smoothstep(0f, .16f, s)) * smoothstep(.30f, .85f, intensity)
+
+    internal fun curtainColour(s: Float, intensity: Float, c: Rgb): Rgb =
+        c.mix(Rgb(.38f, 1f, .36f), footBoost(s, intensity))
 
     fun waterPaint(pos: Vec3, eye: Vec3, wobble: Vec3, glow: Float = 1.05f): Rgb {
         val v = (pos - eye).normalized()
