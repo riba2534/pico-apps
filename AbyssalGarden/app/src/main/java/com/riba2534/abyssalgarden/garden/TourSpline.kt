@@ -22,8 +22,9 @@ class TourSpline {
 
         // 25 keyframes x 6 floats: (posX, posY, posZ, lookX, lookY, lookZ)
         private val KEYFRAMES = floatArrayOf(
-            10f, -42.2f, 7f, -9f, -31f, -10f,
-            7.5f, -41.8f, 5.5f, -10f, -31f, -12f,
+            // Match VP1 in world_meta.bin and keep crouching clearance on return.
+            10f, -41.681446f, 7f, -9f, -31f, -10f,
+            7.5f, -41.5f, 5.5f, -10f, -31f, -12f,
             9f, -40.5f, 18f, 17f, -37f, 42f,
             22f, -39.2f, 40f, 48f, -36f, 45f,
             38f, -39.2f, 46f, 57f, -27f, 18f,
@@ -39,7 +40,8 @@ class TourSpline {
             -41f, -38f, -70f, -56f, -34f, -40f,
             -53f, -38f, -50f, -60f, -34f, -20f,
             -58f, -38f, -28f, -60f, -32f, 0f,
-            -57f, -38f, -10f, -60f, -30f, 16f,
+            // Leave room for a seated lean above the return leg's outcrop.
+            -57f, -37.4f, -10f, -60f, -30f, 16f,
             -60f, -38f, 10f, -50f, -36f, 40f,
             -52f, -37f, 36f, -20f, -35f, 44f,
             -22f, -38f, 43f, 4f, -38f, 52f,

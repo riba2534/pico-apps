@@ -39,6 +39,8 @@ class SwimPhysics(
     var guidedYaw = false
     private var smoothTurnRate: Float = 0f
     private var tourFirstFrame: Boolean = false
+    private var tourPace = 1f
+    val tourBlocked: Boolean get() = tourActive && tourPace == 0f
 
     val speed: Float get() = velocity.length()
     val verticalVelocity: Float get() = velocity.y
@@ -74,6 +76,7 @@ class SwimPhysics(
 
     fun setTourEnabled(enabled: Boolean, startAt: Float = 0f) {
         tourActive = enabled
+        tourPace = 1f
         velocity = Vec3.ZERO
         smoothTurnRate = 0f
         lastCollisionStrength = 0f
@@ -131,25 +134,7 @@ class SwimPhysics(
         }
 
         if (tourActive && spline != null) {
-            tourTimeSec += if (slowSwim) dt * 0.15f else dt
-            val pose = spline.sampleAtTime(tourTimeSec)
-            if (tourFirstFrame) {
-                tourFirstFrame = false
-                position = clampArenaPos(pose.position)
-                velocity = Vec3.ZERO
-                return
-            }
-            if (guidedYaw) {
-                val limit = dt * 0.50f
-                gardenYaw = wrapAngle(gardenYaw + wrapAngle(pose.yaw-gardenYaw).coerceIn(-limit, limit))
-            }
-            // The spline drives the room centre. A lean changes only the eye used
-            // for collision, including when entering or reversing the tour.
-            val delta = pose.position - position
-            val limit = (if (slowSwim) 1.6f else 10.5f) * dt
-            val displacement = if (delta.lengthSq() > limit*limit) delta.normalized()*limit else delta
-            velocity = displacement / dt
-            move(displacement, rotatedOffset(trackedOffset, yawBefore))
+            advanceTour(dt, spline, trackedOffset)
             return
         }
 
@@ -164,7 +149,7 @@ class SwimPhysics(
 
         // Manual rotation (including takeover in this frame) pivots about the
         // tracked eye. Apply only the change in offset, never the lean itself.
-        val offset = rotatedOffset(trackedOffset, yawBefore)
+        val offset = rotatedOffset(trackedOffset, gardenYaw - yawBefore)
         if (gardenYaw != yawBefore) position += trackedOffset - offset
 
         // Build gaze/hand-aligned swim basis in Abyssal Garden space
@@ -191,10 +176,69 @@ class SwimPhysics(
         if (velocity.lengthSq() < 1e-8f) velocity = Vec3.ZERO else move(velocity * dt, offset)
     }
 
-    private fun rotatedOffset(offset: Vec3, previousYaw: Float): Vec3 {
-        if (gardenYaw == previousYaw || offset == Vec3.ZERO) return offset
-        val c = cos(gardenYaw - previousYaw)
-        val s = sin(gardenYaw - previousYaw)
+    // Commit the clock and the room centre together. Sliding the eye against
+    // rock while the spline advances would turn the next bend into a shortcut.
+    private fun advanceTour(dt: Float, spline: TourSpline, offset: Vec3) {
+        val interval = if (slowSwim) dt * 0.15f else dt
+        if (tourFirstFrame) {
+            tourFirstFrame = false
+            tourTimeSec += interval
+            position = clampArenaPos(spline.sampleAtTime(tourTimeSec).position)
+            velocity = Vec3.ZERO
+            return
+        }
+
+        val eye = position + offset
+        val pace = minOf(1f, tourPace + dt / 0.75f)
+        // While stopped, require the next full local step to be free before
+        // easing back in. Do not inch into the same contact on every retry.
+        if (tourBlocked) {
+            val ahead = spline.sampleAtTime(tourTimeSec + interval)
+            val yaw = tourTurn(ahead, dt)
+            if (!clearStep(eye, ahead.position + rotatedOffset(offset, yaw))) return
+        }
+        var nextTime = tourTimeSec + interval * pace
+        var pose = spline.sampleAtTime(nextTime)
+        val limit = (if (slowSwim) 1.6f else 10.5f) * dt * pace
+        val length = (pose.position - position).length()
+        if (length > limit) {
+            nextTime = tourTimeSec + interval * pace * (limit / length) * 0.99f
+            pose = spline.sampleAtTime(nextTime)
+        }
+        val turn = tourTurn(pose, dt * pace)
+        val nextEye = pose.position + rotatedOffset(offset, turn)
+        if (!clearStep(eye, nextEye)) {
+            if (!tourBlocked) lastCollisionStrength = 0.25f
+            tourPace = 0f
+            velocity = Vec3.ZERO
+            return
+        }
+        tourPace = pace
+        tourTimeSec = nextTime
+        velocity = (pose.position - position) / dt
+        position = pose.position
+        gardenYaw = wrapAngle(gardenYaw + turn)
+    }
+
+    private fun tourTurn(pose: TourPose, dt: Float): Float =
+        if (guidedYaw) wrapAngle(pose.yaw - gardenYaw).coerceIn(-0.5f * dt, 0.5f * dt) else 0f
+
+    private fun clearStep(from: Vec3, to: Vec3): Boolean {
+        val delta = to - from
+        val steps = maxOf(1, ceil(delta.length() / 0.1f).toInt())
+        for (i in 1..steps) {
+            val p = if (i == steps) to else from + delta * (i.toFloat() / steps)
+            if (p.y !in MIN_DEPTH_Y..MAX_DEPTH_Y || p.x * p.x + p.z * p.z > MAX_RADIUS * MAX_RADIUS ||
+                collisionField.sample(p) > -PLAYER_RADIUS || collisionField.obstacleClearance(p) < 0f
+            ) return false
+        }
+        return true
+    }
+
+    private fun rotatedOffset(offset: Vec3, turn: Float): Vec3 {
+        if (turn == 0f || offset == Vec3.ZERO) return offset
+        val c = cos(turn)
+        val s = sin(turn)
         return Vec3(offset.x * c - offset.z * s, offset.y, offset.x * s + offset.z * c)
     }
 

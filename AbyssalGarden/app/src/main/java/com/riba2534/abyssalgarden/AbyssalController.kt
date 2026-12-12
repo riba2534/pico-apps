@@ -904,6 +904,7 @@ object AbyssalController {
                 val roomDelta = (readRealHmdPosition() ?: anchorPos) - anchorPos
                 val beforeOffset = updatedXf.stageToGardenDir(roomDelta)
                 val yawBefore = physics.gardenYaw
+                val wasBlocked = physics.tourBlocked
                 physics.step(
                     dtSec = dt,
                     input = swimInput,
@@ -916,6 +917,9 @@ object AbyssalController {
                 if (logFrames && physics.tourActive && physics.tourTimeSec in 30f..34f) {
                     val deltaYaw = wrapAngle(physics.gardenYaw-yawBefore)
                     Log.i(TAG, "TurnSample t=${physics.tourTimeSec} dt=$dt dyaw=$deltaYaw")
+                }
+                if (physics.tourBlocked && !wasBlocked) {
+                    flashInternal("巡游受阻 · 回到原位继续，或用摇杆接管")
                 }
                 if (physics.tourCancelledByInputThisStep) {
                     haptics.triggerUiConfirm(ControllerSide.LEFT)
