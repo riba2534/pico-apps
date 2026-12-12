@@ -30,6 +30,7 @@ import com.riba2534.crimsonloong.core.BoltSegmentSample
 import com.riba2534.crimsonloong.core.CraneSample
 import com.riba2534.crimsonloong.core.DragonPearlState
 import com.riba2534.crimsonloong.core.DragonPose
+import com.riba2534.crimsonloong.core.DuelLightRange
 import com.riba2534.crimsonloong.core.EffectCard
 import com.riba2534.crimsonloong.core.FilmAnchors
 import com.riba2534.crimsonloong.core.FilmBeats
@@ -207,6 +208,7 @@ class VfxSystem(
     private var lastRainFlash = -1f
     private var lastFireLightInt = -1f
     private var lastFrostLightInt = -1f
+    private var lightRange = DuelLightRange.FULL
     private var lastPearlLightInt = -1f
     private var lastEmberEmit = false
     private var lastFrostEmit = false
@@ -308,7 +310,7 @@ class VfxSystem(
         }
         root.addChild(fireMuzzleEntity)
 
-        fireLight = PointLightComponent(Color4(1.0f, 0.48f, 0.12f, 1f), 0f, 46f)
+        fireLight = PointLightComponent(Color4(1.0f, 0.48f, 0.12f, 1f), 0f, lightRange.fire)
         fireLightEntity = Entity().apply { setName("vfx_fire_light"); components.set(fireLight); enabled = false }
         root.addChild(fireLightEntity)
 
@@ -387,7 +389,7 @@ class VfxSystem(
         }
         root.addChild(frostMuzzleEntity)
 
-        frostLight = PointLightComponent(Color4(0.45f, 0.80f, 1.0f, 1f), 0f, 48f)
+        frostLight = PointLightComponent(Color4(0.45f, 0.80f, 1.0f, 1f), 0f, lightRange.frost)
         frostLightEntity = Entity().apply { setName("vfx_frost_light"); components.set(frostLight); enabled = false }
         root.addChild(frostLightEntity)
 
@@ -794,6 +796,7 @@ class VfxSystem(
 
     fun update(
         time: Float,
+        valley: Boolean,
         atm: AtmosphereState,
         redPose: DragonPose,
         whitePose: DragonPose,
@@ -1003,6 +1006,7 @@ class VfxSystem(
 
         val bA = boltA
         val bB = boltB
+        var boltLight = false
         if (bA != null && bB != null && activeBoltEnv > 0.04f) {
             val activeCount = AmbientWonderChoreography.generateForkedBolt(
                 start = bA,
@@ -1023,6 +1027,7 @@ class VfxSystem(
                 }
             }
             if (aim == null || frostLightOwnedByBolt) {
+                boltLight = true
                 frostLightPos = bB
                 frostLux = 12500f * activeBoltEnv
             }
@@ -1036,6 +1041,15 @@ class VfxSystem(
         }
         // Breath, charge and lightning share this light and emitter. Commit
         // once, after resolving the current frame's controller and story cues.
+        val range = lightRange.select(
+            time, valley, viewerWorldPos, redPose.mouthPos, whitePose.mouthPos,
+            trial.active, boltLight, roarMiracle, lightningMiracle, pearlMiracle,
+        )
+        if (lightRange != range) {
+            fireLight.attenuationRadius = range.fire
+            frostLight.attenuationRadius = range.frost
+            lightRange = range
+        }
         frostLightPos?.let { frostLightEntity.transform().setPosition(it.sdk()) }
         setFrostLight(frostLux)
         setFrostEmit(emitFrost)

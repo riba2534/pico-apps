@@ -210,6 +210,9 @@ class DragonPearlState {
         private set
     var gazeLockWeight: Float = 0f
         private set
+    // The smoothed weight may remain positive long after the return flight ends.
+    internal val gazeActive: Boolean
+        get() = visible || hasGazeWeight(gazeLockWeight)
     var rippleJustPulsed: Boolean = false
         private set
 
@@ -302,7 +305,7 @@ class DragonPearlState {
                 val frontGate = sm(-0.25f, 0.28f, localDir.z)
                 val distGate = 1f - sm(115f, MAX_GAZE_DIST, dist)
                 val weight = frontGate * distGate * alpha
-                if (weight > 0.01f) {
+                if (hasGazeWeight(weight)) {
                     val horiz = hypot(localDir.x, localDir.z).coerceAtLeast(1e-4f)
                     val rawYaw = atan2(localDir.x, localDir.z)
                     val rawPitch = -atan2(localDir.y, horiz)
@@ -377,6 +380,8 @@ class DragonPearlState {
     }
 
     companion object {
+        internal fun hasGazeWeight(weight: Float) = weight > 0.01f
+
         const val EYE_CLEARANCE = 0.62f
         const val MIN_PEARL_Y = 1.2f
         const val MIN_GAZE_DIST = 1.5f

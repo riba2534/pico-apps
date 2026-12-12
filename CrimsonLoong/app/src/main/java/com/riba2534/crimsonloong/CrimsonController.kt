@@ -704,7 +704,7 @@ object CrimsonApp {
             time = filmTimeSec,
             interactiveBoost = maxOf(roarMiracle.redBurst, roarMiracle.charge),
             wallTime = wallTimeSec,
-            gazeActive = pearlMiracle.visible || pearlMiracle.gazeLockWeight > 0.01f,
+            gazeActive = pearlMiracle.gazeActive,
             eye = stageTf.viewerWorldPos,
         )
         w.whiteDragon.update(
@@ -717,6 +717,7 @@ object CrimsonApp {
         )
         w.vfx.update(
             time = filmTimeSec,
+            valley = cameraRig.viewpoint == VrViewpoint.VALLEY_PANORAMA,
             atm = atm,
             redPose = redPose,
             whitePose = whitePose,
