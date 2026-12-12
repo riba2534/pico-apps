@@ -52,9 +52,12 @@ class DeepDiveTest {
         val idle = SwimInput()
         song.start(true)
         swim.jumpToViewpoint(Viewpoints.buildAll().first().copy(position = WhaleSong.sanctuary))
+        fun hint() = song.description(swim.position, Vec3.FORWARD, Vec3.RIGHT)
+        assertTrue(hint().contains("按扳机"))
         song.probe(swim.position)
         repeat(150) { song.step(dt, swim.position) }
         assertEquals(SECOND, song.stage)
+        assertFalse(hint().contains("再次探测"))
         song.probe(swim.position)
         repeat(150) { song.step(dt, swim.position) }
         assertEquals(SECOND, song.stage)
@@ -68,7 +71,9 @@ class DeepDiveTest {
         }
         travel(180)
         assertTrue((swim.position - WhaleSong.second).length() < 0.8f)
+        assertTrue(song.assisted && hint().contains("再次探测"))
         song.probe(swim.position)
+        assertTrue(hint().contains("等待"))
         travel(150)
         assertEquals(GUIDE, song.stage)
         assertTrue((song.fix!! - WhaleSong.hold).length() < 0.002f)
@@ -167,9 +172,7 @@ class DeepDiveTest {
         fun xf() = WorldStageTransform.fromCamera(swim.position, swim.gardenYaw, anchor, 0.3f)
         val eye = xf().stageToGardenPos(anchor+room)
         assertEquals(room.length(), (eye-swim.position).length(), 1e-5f)
-        swim.pivotOffset(xf().stageToGardenDir(room))
-        swim.step(1f/60, SwimInput(snapTurnDeltaRad = 0.523599f))
-        swim.pivotOffset(-xf().stageToGardenDir(room))
+        swim.step(1f/60, SwimInput(snapTurnDeltaRad = 0.523599f), trackedOffset = xf().stageToGardenDir(room))
         assertTrue((xf().stageToGardenPos(anchor+room)-eye).length() < 1e-5f)
     }
 

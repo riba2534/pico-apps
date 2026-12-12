@@ -86,11 +86,23 @@ class CollisionField(
      * and slide-projected velocity. If inside a flat saturated solid region where gradient vanishes,
      * gently lifts upward toward open ocean water instead of locking in place.
      */
-    fun resolveSphere(pos: Vec3, vel: Vec3, radius: Float = 0.55f, iterations: Int = 2): Pair<Vec3, Vec3> {
+    fun resolveSphere(
+        pos: Vec3,
+        vel: Vec3,
+        radius: Float = 0.55f,
+        iterations: Int = 2,
+        from: Vec3? = null,
+    ): Pair<Vec3, Vec3> {
         var p = pos.safeOr(Vec3(10f, -41.9f, 7f))
         var v = vel.safeOr(Vec3.ZERO)
+        var existing = 0f
         for (iter in 0 until iterations) {
-            val pen = sample(p) + radius
+            val overlap = sample(p) + radius
+            if (overlap <= 0f) break
+            // Do not push the user out of a pre-existing physical lean. Only
+            // swimming into the surface contributes to the virtual correction.
+            if (iter == 0 && from != null) existing = maxOf(0f, sample(from) + radius)
+            val pen = overlap - existing
             if (pen <= 0f) break
             val g = gradient(p)
             val len = g.length()

@@ -100,28 +100,43 @@ class WhaleSong {
         if (playing) demonstrate()
     }
 
+    private sealed interface ProbeState {
+        data object Outside : ProbeState
+        data object TooClose : ProbeState
+        data object Narrow : ProbeState
+        data class Ready(val target: Vec3? = null) : ProbeState
+    }
+
+    // Bearings come from the eye positions. The head direction only rotates
+    // the HUD arrows. This distant whale call does not need visual line of sight.
+    private fun probeState(eye: Vec3): ProbeState {
+        if (stage == Stage.SANCTUARY) {
+            return if ((eye - sanctuary).length() <= 2f) ProbeState.Ready() else ProbeState.Outside
+        }
+        val a = first ?: return ProbeState.Outside
+        if (stage != Stage.SECOND || (eye - second).length() > 1.85f) return ProbeState.Outside
+        if ((eye - a).length() < 3f) return ProbeState.TooClose
+        // Intersect the bearings only when parallax is sufficient.
+        val ray = (hold - eye).normalized()
+        val normal = firstRay cross ray
+        val area = normal.lengthSq()
+        if (area < 0.055f * 0.055f) return ProbeState.Narrow
+        val range = (((eye - a) cross ray) dot normal) / area
+        return if (range > 0f) ProbeState.Ready(a + firstRay * range) else ProbeState.Narrow
+    }
+
     // Each measurement is linked to one accepted launch. The return stays
     // scheduled even if a third pulse takes over a visible shell.
     fun probe(eye: Vec3) {
         if (waiting > 0f) return
+        val measurement = probeState(eye) as? ProbeState.Ready ?: return
         when (stage) {
             Stage.SANCTUARY -> {
-                if ((eye - sanctuary).length() > 2f) return
                 first = eye
-                firstRay = (hold-eye).normalized()
+                firstRay = (hold - eye).normalized()
             }
             Stage.SECOND -> {
-                val a = first ?: return
-                if ((eye - second).length() > 1.85f || (eye - a).length() < 3f) return
-                // Intersect two bearings by projecting their baseline onto
-                // the normal of the bearing plane. Small parallax is unstable.
-                val ray = (hold-eye).normalized()
-                val normal = firstRay cross ray
-                val area = normal.lengthSq()
-                if (area < 0.055f * 0.055f) return
-                val range = (((eye-a) cross ray) dot normal) / area
-                if (range <= 0f) return
-                returning = a + firstRay*range
+                returning = measurement.target ?: return
             }
             else -> return
         }
@@ -238,7 +253,7 @@ class WhaleSong {
         return null
     }
 
-    fun description(eye: Vec3, forward: Vec3, right: Vec3): String {
+    fun description(eye: Vec3, forward: Vec3, right: Vec3, sonarReady: Boolean = true): String {
         val goal = destination ?: return if (stage == Stage.BLOOM) "鲸歌寻舱完成 · 鱼群回游，珊瑚绽放 · 可在菜单重玩" else ""
         val delta = goal - eye
         val degrees = (atan2(delta dot right, delta dot forward) * 57.296f).roundToInt()
@@ -253,8 +268,16 @@ class WhaleSong {
         val nav = "$turn · ${delta.length().roundToInt()} 米 · $depth${abs(delta.y).roundToInt()} 米"
         if (waiting > 0) return "等待沉船回声 · ${(waiting * 10).roundToInt()/10f} 秒"
         return when (stage) {
-            Stage.SANCTUARY -> if (delta.length() < 2f) "鲸歌寻舱  1/2 · 在鲸尾按扳机或 A 探测" else "返回鲸尾 · $nav"
-            Stage.SECOND -> if (delta.length() < 1.8f) "$echo · 水母亮带 2/2 · 再次探测" else "$echo · 前往亮带 2/2 · $nav"
+            Stage.SANCTUARY, Stage.SECOND -> when (probeState(eye)) {
+                ProbeState.Outside -> if (stage == Stage.SANCTUARY) "返回鲸尾 · $nav" else "$echo · 前往亮带 2/2 · $nav"
+                ProbeState.TooClose -> "距首测点不足 3 米 · 继续向亮带中心游 · $nav"
+                ProbeState.Narrow -> "回声夹角太小 · 向亮带中心移动 · $nav"
+                is ProbeState.Ready -> when {
+                    !sonarReady -> "声呐充能中 · 稍候"
+                    stage == Stage.SANCTUARY -> "鲸歌寻舱  1/2 · 在鲸尾按扳机或 A 探测"
+                    else -> "$echo · 水母亮带 2/2 · 再次探测"
+                }
+            }
             Stage.GUIDE -> if (waypoint < route.size-2) "已定位 · 跟随鲸歌 · $nav" else "穿过双灯舱门 · $nav"
             Stage.LISTEN -> (if (mistakes > 0) "再试一次" else "听鲸歌") +
                 " · " + if (beat == 0 || lightTime <= 0) "下单环低音 · 上双环高音" else if (pattern[beat-1]) "高音 · 上双环 · 右" else "低音 · 下单环 · 左"

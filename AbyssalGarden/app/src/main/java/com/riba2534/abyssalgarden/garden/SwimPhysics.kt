@@ -67,11 +67,6 @@ class SwimPhysics(
         tourCancelledByInputThisStep = false
     }
 
-    /** Shift the virtual pivot while keeping the tracked eye fixed on turns. */
-    fun pivotOffset(offset: Vec3) {
-        position += offset
-    }
-
     fun stopVelocity() {
         velocity = Vec3.ZERO
         smoothTurnRate = 0f
@@ -102,6 +97,7 @@ class SwimPhysics(
      * @param steerForwardGarden Unit forward vector in Abyssal Garden space (from HMD gaze or left hand).
      * @param spline Optional scenic tour spline when [tourActive] is true.
      * @param steerRightGarden Optional explicit right vector in Garden space (eliminates gimbal flip when looking straight up).
+     * @param trackedOffset Real displacement from the room anchor, in Garden axes before the turn.
      */
     fun step(
         dtSec: Float,
@@ -110,8 +106,10 @@ class SwimPhysics(
         spline: TourSpline? = null,
         steerRightGarden: Vec3? = null,
         assistedVelocity: Vec3? = null,
+        trackedOffset: Vec3 = Vec3.ZERO,
     ) {
         val dt = clamp(dtSec, 0.001f, 0.08f)
+        val yawBefore = gardenYaw
         lastCollisionStrength = 0f
         tourCancelledByInputThisStep = false
 
@@ -145,11 +143,13 @@ class SwimPhysics(
                 val limit = dt * 0.50f
                 gardenYaw = wrapAngle(gardenYaw + wrapAngle(pose.yaw-gardenYaw).coerceIn(-limit, limit))
             }
+            // The spline drives the room centre. A lean changes only the eye used
+            // for collision, including when entering or reversing the tour.
             val delta = pose.position - position
             val limit = (if (slowSwim) 1.6f else 10.5f) * dt
             val displacement = if (delta.lengthSq() > limit*limit) delta.normalized()*limit else delta
             velocity = displacement / dt
-            move(displacement)
+            move(displacement, rotatedOffset(trackedOffset, yawBefore))
             return
         }
 
@@ -161,6 +161,11 @@ class SwimPhysics(
             smoothTurnRate += (safeTurnYaw * TURN_SPEED_RAD - smoothTurnRate) * turnAlpha
             gardenYaw = wrapAngle(gardenYaw + smoothTurnRate * dt)
         }
+
+        // Manual rotation (including takeover in this frame) pivots about the
+        // tracked eye. Apply only the change in offset, never the lean itself.
+        val offset = rotatedOffset(trackedOffset, yawBefore)
+        if (gardenYaw != yawBefore) position += trackedOffset - offset
 
         // Build gaze/hand-aligned swim basis in Abyssal Garden space
         val fwd3d = if (steerForwardGarden.isFinite() && steerForwardGarden.lengthSq() > 1e-4f) {
@@ -183,28 +188,38 @@ class SwimPhysics(
         // Sub-stepped integration + SDF collision push-out + outward boundary velocity projection
         // Collision constrains locomotion only. A crouch or lean with the
         // sticks at rest must not drag the entire garden along with the HMD.
-        if (velocity.lengthSq() < 1e-8f) velocity = Vec3.ZERO else move(velocity * dt)
+        if (velocity.lengthSq() < 1e-8f) velocity = Vec3.ZERO else move(velocity * dt, offset)
     }
 
-    private fun move(disp: Vec3) {
+    private fun rotatedOffset(offset: Vec3, previousYaw: Float): Vec3 {
+        if (gardenYaw == previousYaw || offset == Vec3.ZERO) return offset
+        val c = cos(gardenYaw - previousYaw)
+        val s = sin(gardenYaw - previousYaw)
+        return Vec3(offset.x * c - offset.z * s, offset.y, offset.x * s + offset.z * c)
+    }
+
+    private fun move(disp: Vec3, eyeOffset: Vec3) {
         val dispLen = disp.length()
         val steps = maxOf(1, ceil(dispLen / 0.25f).toInt().coerceAtMost(8))
         val subStep = disp / steps.toFloat()
 
-        var p = position.safeOr(Vec3(10f, -41.9f, 7f))
+        val centre = position.safeOr(Vec3(10f, -41.9f, 7f))
+        var p = centre + eyeOffset
         var v = velocity
         var maxPushOut = 0f
         for (i in 0 until steps) {
             val before = p
             val stepped = p + subStep
             val preClamp = stepped
-            val clamped = clampArenaWithVelocity(stepped, v)
+            val clamped = clampArenaWithVelocity(stepped, v, before)
             p = clamped.first
             v = clamped.second
-            val resolved = collisionField.resolveSphere(p, v, PLAYER_RADIUS, iterations = 2)
+            // A real crouch can already overlap the floor. Only resolve new
+            // penetration due to swimming, allowing sideways motion and exit.
+            val resolved = collisionField.resolveSphere(p, v, PLAYER_RADIUS, iterations = 2, from = before)
             val pushDist = (resolved.first - p).length()
             if (pushDist > maxPushOut) maxPushOut = pushDist
-            val postClamp = clampArenaWithVelocity(resolved.first, resolved.second)
+            val postClamp = clampArenaWithVelocity(resolved.first, resolved.second, before)
             val wallPush = (postClamp.first - preClamp).length()
             if (wallPush > maxPushOut) maxPushOut = wallPush
             p = postClamp.first
@@ -213,11 +228,12 @@ class SwimPhysics(
                 // Axis-separated slide; allow motion out of a contact after a teleport.
                 val original = p
                 var slide = before
-                var clearance = minOf(0f, collisionField.obstacleClearance(slide))
+                var obstacleLimit = minOf(0f, collisionField.obstacleClearance(slide))
+                val terrainLimit = maxOf(-PLAYER_RADIUS, collisionField.sample(before))
                 fun advance(q: Vec3): Boolean {
                     val next = collisionField.obstacleClearance(q)
-                    if (next < clearance || collisionField.sample(q) > -PLAYER_RADIUS) return false
-                    clearance = minOf(0f, next)
+                    if (next < obstacleLimit || collisionField.sample(q) > terrainLimit) return false
+                    obstacleLimit = minOf(0f, next)
                     slide = q
                     return true
                 }
@@ -228,7 +244,8 @@ class SwimPhysics(
                 maxPushOut = maxOf(maxPushOut, (original - p).length())
             }
         }
-        position = p
+        // Do not accumulate roundoff from adding/subtracting a moving head.
+        position = if (maxPushOut == 0f) centre + disp else p - eyeOffset
         velocity = v
         lastCollisionStrength = clamp(maxPushOut / 0.35f, 0f, 1f)
     }
@@ -260,7 +277,7 @@ class SwimPhysics(
         return Vec3(x, y, z)
     }
 
-    private fun clampArenaWithVelocity(p: Vec3, v: Vec3): Pair<Vec3, Vec3> {
+    private fun clampArenaWithVelocity(p: Vec3, v: Vec3, before: Vec3): Pair<Vec3, Vec3> {
         val safeP = p.safeOr(Vec3(10f, -41.9f, 7f))
         var vx = safeFinite(v.x)
         var vy = safeFinite(v.y)
@@ -269,11 +286,14 @@ class SwimPhysics(
         var x = safeP.x
         var z = safeP.z
         val r = sqrt(x * x + z * z)
-        if (r > MAX_RADIUS) {
+        val radius = if (r > MAX_RADIUS) {
+            maxOf(MAX_RADIUS, sqrt(before.x * before.x + before.z * before.z))
+        } else MAX_RADIUS
+        if (r > radius) {
             val nx = x / r
             val nz = z / r
-            x = nx * MAX_RADIUS
-            z = nz * MAX_RADIUS
+            x = nx * radius
+            z = nz * radius
             val vOut = vx * nx + vz * nz
             if (vOut > 0f) {
                 vx -= nx * vOut
@@ -281,11 +301,13 @@ class SwimPhysics(
             }
         }
         var y = safeP.y
-        if (y < MIN_DEPTH_Y) {
-            y = MIN_DEPTH_Y
+        val bottom = minOf(MIN_DEPTH_Y, before.y)
+        val surface = maxOf(MAX_DEPTH_Y, before.y)
+        if (y < bottom) {
+            y = bottom
             if (vy < 0f) vy = 0f
-        } else if (y > MAX_DEPTH_Y) {
-            y = MAX_DEPTH_Y
+        } else if (y > surface) {
+            y = surface
             if (vy > 0f) vy = 0f
         }
         return Vec3(x, y, z) to Vec3(vx, vy, vz)
