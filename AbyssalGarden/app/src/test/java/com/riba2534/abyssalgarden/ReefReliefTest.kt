@@ -1,6 +1,7 @@
 package com.riba2534.abyssalgarden
 
 import com.riba2534.abyssalgarden.garden.DetailTier
+import com.riba2534.abyssalgarden.garden.LeviathanOrbit
 import com.riba2534.abyssalgarden.garden.TourSpline
 import com.riba2534.abyssalgarden.garden.Vec3
 import com.riba2534.abyssalgarden.garden.Viewpoints
@@ -129,14 +130,23 @@ class ReefReliefTest {
         assertEquals(1417*4,particles)
         assertTrue(records("glints").size>1)
         var dense = 0
+        val patrol = List(920) { LeviathanOrbit.evaluate(it * .1f).position }
+        var feathered = 0
         records("god_rays").forEach { mesh -> mesh.vertices { v ->
             val d = v[9]
             assertTrue(d in 0f..0.92f)
             val trans = if (d==.92f) 0f else v[7]*curve(d/.2f)*curve((1-d)/.72f)*
                 Math.pow(2.0,.011*v[1]).toFloat()
-            assertEquals(trans,v[12],.00001f)
-            if (trans>.1f) dense++
+            val gain = if (v[8] == .24795334f && (d == .29f || d == .43f)) {
+                val point = Vec3(v[0], v[1], v[2])
+                val distance = patrol.minOf { (it - point).length() }
+                feathered++
+                .12f + .88f * curve((distance - 6.5f) / 2.8f)
+            } else 1f
+            assertEquals(trans * gain, v[12], .00001f)
+            if (v[12]>.1f) dense++
         } }
+        assertEquals(38, feathered) // Includes four copies at the cell boundary.
         assertTrue(dense>1000)
     }
 

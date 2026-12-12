@@ -2692,7 +2692,10 @@ static void addJellyfish(MeshOut& out, V3 center, float radius, float hue, float
 // Feathered Volumetric God-Ray Shafts & Hydrothermal Mineral Light Plumes
 // ---------------------------------------------------------------------------
 
-static void addGodRayCylinder(MeshOut& out, V3 topCenter, float length, float topRad, float botRad, float intensity, float seed) {
+using WhalePatrol = std::array<V3, 920>;
+
+static void addGodRayCylinder(MeshOut& out, V3 topCenter, float length, float topRad, float botRad,
+                              float intensity, float seed, const WhalePatrol* patrol) {
     V3 sunDir = norm3({0.27f, 1.0f, -0.24f});
     V3 axis = -sunDir; // pointing downward into the sea
     V3 side = norm3(cross3(axis, {0, 0, 1}));
@@ -2717,6 +2720,13 @@ static void addGodRayCylinder(MeshOut& out, V3 topCenter, float length, float to
             V3 pt = c + n * rad;
             // col: (fxMode=0.0 godray, intensity, seed, v)
             float density = intensity*ss(0,.20f,v)*ss(1,.28f,v)*std::exp2(.011f*pt.y);
+            // The moving jaw crosses the additive shell here. Feather the
+            // two adjacent rings before cell splitting so seam copies agree.
+            if (patrol && (v == .29f || v == .43f)) {
+                float distance = 10.f;
+                for (V3 p : *patrol) distance = std::min(distance, len3(pt - p));
+                density *= .12f + .88f * ss(6.5f, 9.3f, distance);
+            }
             out.addVert(pt, n, {0.0f, intensity, seed, v}, {u, v}, {r==rings?0.f:density, length});
         }
     }
@@ -3067,6 +3077,7 @@ int main(int argc, char** argv) {
     leviathanMesh.save(outDir / "leviathan.bin", 3.0f);
     leviathanAura.save(outDir / "leviathan_aura.bin", 4.5f);
 
+    WhalePatrol patrol;
     // Offline SDF & shipwreck clearance audit for LeviathanOrbit (exact 6-waypoint closed Catmull-Rom matching LeviathanOrbit.kt 1:1!)
     {
         static const V3 WP[6] = {
@@ -3088,6 +3099,12 @@ int main(int argc, char** argv) {
             };
             return {cr(p0.x, p1.x, p2.x, p3.x), cr(p0.y, p1.y, p2.y, p3.y), cr(p0.z, p1.z, p2.z, p3.z)};
         };
+        // Unexcited LeviathanOrbit, sampled every 0.1 s over the 92 s loop.
+        for (size_t i = 0; i < patrol.size(); ++i) {
+            float t = i * .1f;
+            patrol[i] = evalLeviathan(t / 92.f + .965f);
+            patrol[i].y += .45f * std::sin(.42f * t);
+        }
         float maxSdf = -1e9f;
         V3 worstP{0, 0, 0};
         float minShipDist = 1e9f;
@@ -3945,7 +3962,10 @@ int main(int argc, char** argv) {
                 break;
             }
         }
-        addGodRayCylinder(godRays, top, path, topRad, lerpf(topRad, botRad, path/46), inten, sd);
+        // Identify the single shaft over the south bend by its floor anchor.
+        bool southBend = len2(fx - 4.1075f, fz - 33.5768f) < .01f;
+        addGodRayCylinder(godRays, top, path, topRad, lerpf(topRad, botRad, path/46), inten, sd,
+                          southBend ? &patrol : nullptr);
     };
     rng.seed(501);
     // Dedicated scenic god-ray curtains framing every single Viewpoint!
