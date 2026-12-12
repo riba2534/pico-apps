@@ -263,7 +263,9 @@ object OilPaintApp {
     val hud = StudioHudState()
     private val actionInbox = ControllerActionInbox()
     private val coordinator = InteractionCoordinator(
-        telemetry = if (BuildConfig.DEBUG) DiagnosticTelemetry { tag, msg -> Log.i(tag, msg) } else null,
+        telemetry = if (BuildConfig.DEBUG) DiagnosticTelemetry { tag, msg ->
+            if (BuildConfig.DEBUG) Log.i(tag, msg)
+        } else null,
     )
 
     var controllers: ControllerTrackingProvider? = null
@@ -323,14 +325,16 @@ object OilPaintApp {
     private var saved = 0
     private var previousTick = 0L
     private var windowStart = 0L
-    private val intervals = LongArray(450)
-    private val batchMicros = LongArray(intervals.size)
-    private val batchBytes = LongArray(intervals.size)
+    private val intervals = if (BuildConfig.DEBUG) LongArray(450) else null
+    private val batchMicros = intervals?.let { LongArray(it.size) }
+    private val batchBytes = intervals?.let { LongArray(it.size) }
+    // One entry per actual ray rewrite. dynFrame ties each split to the next dtUs.
+    private val rayCosts = if (BuildConfig.DEBUG) LongArray(451 * 4) else null
+    private var rayCostCount = 0
     private var previousBatchUs = 0L
     private var previousBatchBytes = 0L
     private var firstBatchFrame = 0
     private var fpsFrames = 0
-    private var lastFps = 0f
     private var loadingShown: Boolean? = null
     private var controlShown: Boolean? = null
     private var reopenShown: Boolean? = null
@@ -382,7 +386,7 @@ object OilPaintApp {
     // --------------------------------------------------------- Lifecycle & Scene Loading
 
     suspend fun initialize(container: Entity, context: android.content.Context) {
-        val started = android.os.SystemClock.elapsedRealtime()
+        val started = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         scope.cancel()
         scope = newScope()
         sceneContainer = container
@@ -391,7 +395,7 @@ object OilPaintApp {
         saved = study.savedRevision
         hud.studying = false
         hud.panel = panel
-        Log.i("OilQuest", "restore step=${study.step} lines=${study.lines.size} caught=${study.caught}")
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "restore step=${study.step} lines=${study.lines.size} caught=${study.caught}")
         setLoading(true, 0.02f, "Mixing paint · 研磨超清厚涂笔触")
         val shared = sharedMaterials ?: SceneHost.createSharedMaterials(context.assets) { p, msg ->
             setLoading(true, p, msg)
@@ -401,7 +405,7 @@ object OilPaintApp {
         fxHost = fx
         container.addChild(fx.root)
 
-        Log.i(TAG, "Shared materials and FX ${android.os.SystemClock.elapsedRealtime() - started} ms")
+        if (BuildConfig.DEBUG) Log.i(TAG, "Shared materials and FX ${android.os.SystemClock.elapsedRealtime() - started} ms")
         val aurora = SceneHost.buildAurora(shared) { p, msg ->
             setLoading(true, 0.08f + p * 0.92f, msg)
         }
@@ -413,7 +417,7 @@ object OilPaintApp {
 
         activateScene(SceneId.AURORA)
         setLoading(false, 1f, "")
-        Log.i(TAG, "Initial scene Aurora live! buildMs=${aurora.buildMs} initMs=${android.os.SystemClock.elapsedRealtime() - started}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "Initial scene Aurora live! buildMs=${aurora.buildMs} initMs=${android.os.SystemClock.elapsedRealtime() - started}")
     }
 
     fun onLifecyclePause() {
@@ -481,7 +485,7 @@ object OilPaintApp {
         hud.panel = panel
         studio = null
         coordinator.canvas = null
-        previousTick = 0L
+        if (BuildConfig.DEBUG) previousTick = 0L
         locomotion = null
 
         activeSceneId = SceneId.AURORA
@@ -627,7 +631,7 @@ object OilPaintApp {
         val container = sceneContainer ?: return
         val shared = sharedMaterials ?: return
 
-        val requested = android.os.SystemClock.elapsedRealtime()
+        val requested = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         val alreadyBuilt = (target == SceneId.AURORA && auroraScene != null) ||
             (target == SceneId.AUTUMN && autumnScene != null)
         if (alreadyBuilt) {
@@ -635,7 +639,7 @@ object OilPaintApp {
             pendingActions.add {
                 activateScene(target)
                 switching = false
-                Log.i(TAG, "scene=$target cached=true switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
+                if (BuildConfig.DEBUG) Log.i(TAG, "scene=$target cached=true switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
                 audio?.play("scene_chime", 0.7f)
                 flash("已切换至 ${target.titleEn} · ${target.titleZh}")
             }
@@ -655,7 +659,7 @@ object OilPaintApp {
                     autumnScene = built
                     container.addChild(built.skyRoot)
                     container.addChild(built.worldRoot)
-                    Log.i(TAG, "Autumn wood built and cached in ${built.buildMs} ms")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Autumn wood built and cached in ${built.buildMs} ms")
                 } else {
                     val built = SceneHost.buildAurora(shared) { p, msg ->
                         setLoading(true, p, msg)
@@ -667,7 +671,7 @@ object OilPaintApp {
                 pendingActions.add {
                     activateScene(target)
                     switching = false
-                    Log.i(TAG, "scene=$target cached=false switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "scene=$target cached=false switchMs=${android.os.SystemClock.elapsedRealtime() - requested}")
                     setLoading(false, 1f, "")
                     audio?.play("scene_chime", 0.7f)
                     flash("已进入 ${target.titleEn} · ${target.titleZh}")
@@ -675,7 +679,8 @@ object OilPaintApp {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed switching to $target", e)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Failed switching to $target", e)
+                else Log.e(TAG, "Scene switch failed")
                 setLoading(false, 1f, "")
                 flash("场景切换失败: ${e.message}")
                 switching = false
@@ -717,10 +722,10 @@ object OilPaintApp {
             vps = u.terrain.viewpoints
         }
 
-        previousTick = 0L
+        if (BuildConfig.DEBUG) previousTick = 0L
         val vp0 = if (study.active) studyView(scene, vps) else vps.first()
         coordinator.landmarks.syncTo(currentViewpoints(), vp0.id)
-        Log.i("OilQuest", "activate=$scene landmark=${vp0.id} lines=${study.lines.size}")
+        if (BuildConfig.DEBUG) Log.i("OilQuest", "activate=$scene landmark=${vp0.id} lines=${study.lines.size}")
         val loco = locomotion
         if (loco == null) {
             locomotion = WandererLocomotion(terrain, Vec3(vp0.x, terrain.heightAt(vp0.x, vp0.z), vp0.z), vp0.yaw, vp0.stepBack)
@@ -754,11 +759,11 @@ object OilPaintApp {
             if (fromUi) coordinator.panelGuard.onUiButtonClicked()
             val vps = currentViewpoints()
             coordinator.landmarks.syncTo(vps, vp.id)
-            previousTick = 0L
+            if (BuildConfig.DEBUG) previousTick = 0L
             locomotion?.teleport(vp.x, vp.z, vp.yaw, vp.stepBack)
             setSeatedView(vp.id)
             coordinator.onRecenter()
-            Log.i("OilQuest", "landmark=${vp.id}")
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "landmark=${vp.id}")
             mainHandler.post {
                 hud.activeViewpointId = vp.id
                 hud.stepBackDistance = vp.stepBack
@@ -843,13 +848,13 @@ object OilPaintApp {
             actionInbox.clear()
             coordinator.onPauseOrUnfocus()
             if (next.paused) audio?.pauseAll() else audio?.resumeAll(true)
-            previousTick = 0L
-            Log.i("OilQuest", "paused=${next.paused}")
+            if (BuildConfig.DEBUG) previousTick = 0L
+            if (BuildConfig.DEBUG) Log.i("OilQuest", "paused=${next.paused}")
         } else {
             audio?.play("ui_click", 0.5f)
         }
         coordinator.panelGuard.onUiButtonClicked()
-        if (next.expanded != old.expanded) Log.i("OilQuest", "panel=${next.expanded}")
+        if (BuildConfig.DEBUG && next.expanded != old.expanded) Log.i("OilQuest", "panel=${next.expanded}")
         if (next.expanded) {
             hudYaw = currentLiveHmdYaw()
         } else {
@@ -933,24 +938,24 @@ object OilPaintApp {
 
         val loco = locomotion ?: return
         if (isSimulationPaused || isLoadingMirror || paused) {
-            previousTick = 0L
+            if (BuildConfig.DEBUG) previousTick = 0L
             return
         }
-        val tickNanos = java.lang.System.nanoTime()
-        if (previousTick == 0L) {
-            fpsFrames = 0
-            windowStart = tickNanos
-        } else {
-            // dt[i] starts at the PREVIOUS tick. Attribute its render work
-            // before advancing dynFrame, including across log window boundaries.
-            if (BuildConfig.DEBUG) {
+        val tickNanos = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
+        if (BuildConfig.DEBUG) {
+            if (previousTick == 0L) {
+                rayCostCount = 0
+                fpsFrames = 0
+                windowStart = tickNanos
+            } else {
+                // dt[i] starts at the previous tick, including across log windows.
                 if (fpsFrames == 0) firstBatchFrame = dynFrame
-                batchMicros[fpsFrames] = previousBatchUs
-                batchBytes[fpsFrames] = previousBatchBytes
+                batchMicros!![fpsFrames] = previousBatchUs
+                batchBytes!![fpsFrames] = previousBatchBytes
+                intervals!![fpsFrames++] = (tickNanos - previousTick) / 1000
             }
-            intervals[fpsFrames++] = (tickNanos - previousTick) / 1000
+            previousTick = tickNanos
         }
-        previousTick = tickNanos
 
         simTime += dt
         val hmdYawOffset = readHmdYawOffset()
@@ -1068,7 +1073,7 @@ object OilPaintApp {
         val listenerRight = Quat.fromYaw(listenerYaw).rotate(Vec3.RIGHT)
         dynFrame++
         val batchStart = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
-        val bytesBefore = RawMeshFactory.dynamicBytes
+        val bytesBefore = if (BuildConfig.DEBUG) RawMeshFactory.dynamicBytes else 0L
 
         if (activeScene == SceneId.AURORA) {
             val a = auroraScene ?: return
@@ -1115,6 +1120,7 @@ object OilPaintApp {
                 val rippleState = coordinator.magicSim.auroraRippleState
                 val baseGlow = 1.05f + 0.20f * sin(simTime * 0.14f) + 0.10f * sin(simTime * 0.41f + 1f) + 0.06f * sin(simTime * 1.1f + 2f)
                 val glowStr = baseGlow * (1f + 0.34f * rippleState.glowPulse)
+                val rayStart = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
                 AuroraSceneBuilder.updateAuroraRays(
                     b = a.rays.builder,
                     seeds = a.raySeeds,
@@ -1125,7 +1131,15 @@ object OilPaintApp {
                     brushPressure = study.pressure,
                     sight = sight,
                 )
+                val generated = if (BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
                 a.rays.submit()
+                if (BuildConfig.DEBUG) {
+                    val data = rayCosts!!
+                    data[rayCostCount++] = dynFrame.toLong()
+                    data[rayCostCount++] = (generated - rayStart) / 1000
+                    data[rayCostCount++] = a.rays.compactUs
+                    data[rayCostCount++] = a.rays.submitUs
+                }
                 rayEye = sight?.eye
             }
             if (dynFrame % 3 == 1 || firstWorldFrame || needsRefresh(snowEye)) {
@@ -1307,22 +1321,26 @@ object OilPaintApp {
             }
         }
 
-        // Performance & state telemetry every 3 seconds
-        val window = tickNanos - windowStart
-        if (window >= 3_000_000_000L || fpsFrames == intervals.size) {
-            lastFps = fpsFrames * 1_000_000_000f / window
-            val values = intervals.copyOf(fpsFrames)
-            if (BuildConfig.DEBUG) {
-                Log.i("OilBatch", "first=$firstBatchFrame renderUs=${batchMicros.copyOf(fpsFrames).joinToString(",")}")
-                Log.i("OilBatch", "first=$firstBatchFrame bytes=${batchBytes.copyOf(fpsFrames).joinToString(",")}")
+        if (BuildConfig.DEBUG) {
+            val window = tickNanos - windowStart
+            if (window < 3_000_000_000L && fpsFrames < intervals!!.size) return
+            val lastFps = fpsFrames * 1_000_000_000f / window
+            val values = intervals!!.copyOf(fpsFrames)
+            // Send short chunks to stay below the logcat per-entry byte limit.
+            for (start in 0 until rayCostCount step (4 * 40)) {
+                val end = minOf(start + 4 * 40, rayCostCount)
+                Log.i("OilRays", "frameGenCompactSubmitUs=" + rayCosts!!.copyOfRange(start, end).joinToString(","))
             }
+            rayCostCount = 0
+            Log.i("OilBatch", "first=$firstBatchFrame renderUs=${batchMicros!!.copyOf(fpsFrames).joinToString(",")}")
+            Log.i("OilBatch", "first=$firstBatchFrame bytes=${batchBytes!!.copyOf(fpsFrames).joinToString(",")}")
             if (activeScene == SceneId.AURORA) auroraScene?.let {
                 Log.i("OilPaintPerf", "visible/uploaded rays=${it.rays.visible}/${it.rays.submitted} " +
                     "snow=${it.snow.visible}/${it.snow.submitted}")
             }
             Log.i("OilFrames", "scene=$activeScene pos=${coordinator.landmarks.activeViewpointId} " +
                 "bytes=${RawMeshFactory.dynamicBytes} failed=${RawMeshFactory.failures} dtUs=${values.joinToString(",")}")
-            if (BuildConfig.DEBUG) Log.i(
+            Log.i(
                 "OilPaintPerf",
                 String.format(
                     Locale.US,

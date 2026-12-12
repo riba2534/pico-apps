@@ -42,6 +42,35 @@ object AuroraSceneBuilder {
     ) {
         val r = OilHash.hash4(seed)
         val q = OilHash.hash4(seed * 1.7f + 3f)
+
+        val start = when (kind) {
+            0 -> if (r.x < 0.55f) (q.y - 0.35f) * 0.04f else s0 * 0.65f
+            1 -> s0 * 0.50f
+            else -> (q.y - 0.5f) * 0.025f
+        }
+        val width = when (kind) {
+            0 -> (10f + 10f * r.y) * (if (q.x > 0.82f) 1.9f else 1.0f)
+            1 -> 28f + 16f * r.y
+            2 -> 13f + 10f * r.y
+            else -> 9f + 7f * r.y
+        }
+        private val lower = OilColor.FixedJitter(r.y, r.z, r.x, 0.22f)
+        private val upper = OilColor.FixedJitter(q.y, q.z, q.x, 0.22f)
+        private val base = when (kind) {
+            0, 1 -> OilColor.curtainBase(start)
+            2 -> lower.apply(Rgb(0.45f, 1f, 0.46f).mix(Rgb(0.85f, 1f, 0.82f), 0.35f + 0.45f * r.x))
+            else -> lower.apply(Rgb(0.95f, 0.28f, 0.62f).mix(Rgb(0.75f, 0.22f, 0.88f), r.x))
+        }
+        private val cap = when (kind) {
+            0 -> null // The tip moves with the local noise field.
+            // This tip is always above the 0.16 foot boost band.
+            1 -> upper.apply(OilColor.curtainBase(min(1f, start + (0.36f + 0.32f * r.z))))
+            2 -> upper.apply(Rgb(0.08f, 0.92f, 0.55f))
+            else -> upper.apply(Rgb(0.55f, 0.15f, 0.75f))
+        }
+
+        fun bottom(intensity: Float) = if (kind < 2) lower.apply(OilColor.curtainColour(start, intensity, base)) else base
+        fun top(tip: Float, intensity: Float) = cap ?: upper.apply(OilColor.curtainColour(tip, intensity))
     }
 
     data class SnowParticleSeed(
@@ -874,6 +903,10 @@ object AuroraSceneBuilder {
         val waves = rippleState?.waves
         b.clearForRewrite()
         if (initial) b.expandBounds(0f, 220f, -200f, 760f, 520f, 760f)
+        val tilt = brushDirection * .24f * brushPressure
+        val rising = Vec3(tilt, 1f, 0f).normalized()
+        val falling = Vec3(tilt, -1f, 0f).normalized()
+        val black = Rgb(0f, 0f, 0f)
 
         for (i in seeds.indices) {
             val s = seeds[i]
@@ -915,18 +948,10 @@ object AuroraSceneBuilder {
             val baseLen = (if (k == 1) 185f else 245f) *
                 (0.60f + 0.80f * noise.a(u * 1.1f - time * 0.003f, 0.77f)) *
                 (1f + 0.38f * surge + 0.30f * waveBoost)
-            val s0 = when (s.kind) {
-                0 -> if (r.x < 0.55f) (q.y - 0.35f) * 0.04f else s.s0 * 0.65f
-                1 -> s.s0 * 0.50f
-                else -> (q.y - 0.5f) * 0.025f
-            }
-
+            val s0 = s.start
             val power: Float
-            val cBot: Rgb
-            val cTop: Rgb
-            val w: Float
             val h: Float
-            var runY = 1f
+            var tip = 0f
             when (s.kind) {
                 0 -> {
                     val sp = noise.a(u * (if (k == 2) 83f else 37f) - time * 0.02f, 0.37f + k * 0.2f)
@@ -936,9 +961,7 @@ object AuroraSceneBuilder {
                     val crown = 0.32f * smoothstep(0.35f, 0.75f, mid) * smoothstep(0.35f, 0.85f, intensity)
                     val burn = intensity * (exp(-mid * 1.65f) + crown) * (0.85f + 0.25f * sin(mid * 7f - time * 1.7f + u * 55f)) * edge
                     power = burn * (0.72f + 1.05f * q.z * q.z) * (if (bold) 1.35f else 1.0f)
-                    cBot = OilColor.curtainColour(s0, intensity)
-                    cTop = OilColor.curtainColour(min(1.05f, s0 + tall * 0.95f), intensity)
-                    w = (10f + 10f * r.y) * (if (bold) 1.9f else 1.0f)
+                    tip = min(1.05f, s0 + tall * 0.95f)
                     h = baseLen * tall
                 }
                 1 -> {
@@ -946,24 +969,14 @@ object AuroraSceneBuilder {
                     val mid = s0 + tall * 0.48f
                     val burn = intensity * exp(-mid * 1.7f) * edge
                     power = burn * 0.58f
-                    cBot = OilColor.curtainColour(s0, intensity)
-                    cTop = OilColor.curtainColour(min(1.0f, s0 + tall), intensity)
-                    w = 28f + 16f * r.y
                     h = baseLen * tall
                 }
                 2 -> {
                     power = smoothstep(0.22f, 0.75f, intensity) * 1.15f * edge
-                    cBot = Rgb(0.45f, 1.0f, 0.46f).mix(Rgb(0.85f, 1.0f, 0.82f), 0.35f + 0.45f * r.x)
-                    cTop = Rgb(0.08f, 0.92f, 0.55f)
-                    w = 13f + 10f * r.y
                     h = baseLen * (0.12f + 0.14f * r.z)
                 }
                 else -> {
                     power = smoothstep(0.38f, 0.86f, intensity) * (0.58f + 0.55f * surge) * edge
-                    cBot = Rgb(0.95f, 0.28f, 0.62f).mix(Rgb(0.75f, 0.22f, 0.88f), r.x)
-                    cTop = Rgb(0.55f, 0.15f, 0.75f)
-                    runY = -1f
-                    w = 9f + 7f * r.y
                     h = baseLen * (0.10f + 0.12f * r.z)
                 }
             }
@@ -971,23 +984,24 @@ object AuroraSceneBuilder {
             val clampedPow = min(power, 1.30f)
             val alive = smoothstep(0.03f, 0.14f, clampedPow)
             if (sight != null && alive == 0f) continue
-            val paint = brushPressure * (.5f + .5f * sin(8f * u - time * brushDirection))
+            val paint = if (brushPressure == 0f) 0f else brushPressure * (.5f + .5f * sin(8f * u - time * brushDirection))
             val pos = foot + Vec3(0f, s0 * baseLen + 27f * paint, 0f)
             val toCenter = (-pos).normalized()
-            val along = Vec3(brushDirection * .24f * brushPressure, runY, 0f).normalized()
+            val along = if (s.kind == 3) falling else rising
             val across = (along cross toCenter).let { if (it.lengthSq() < 1e-4f) Vec3.RIGHT else it.normalized() }
             val gain = (if (s.kind == 2) 0.85f else 0.64f) * alive * clampedPow
-            val c1 = OilColor.jitter(cBot, r.y, r.z, r.x, 0.22f) * gain
-            val c2 = OilColor.jitter(cTop, q.y, q.z, q.x, 0.22f) * (gain * 0.92f)
+            // Keep every exterior slot, including zero-area ones, in its original order.
+            val c1 = if (gain == 0f) black else s.bottom(intensity) * gain
+            val c2 = if (gain == 0f) black else s.top(tip, intensity) * (gain * 0.92f)
             b.addDab(
                 center = pos,
                 along = along,
                 across = across,
                 normal = toCenter,
-                width = w * alive * (1f + paint * .7f),
+                width = s.width * alive * (1f + paint * .7f),
                 length = h * alive,
                 cell = i % 4,
-                c1 = c1 + Rgb(.38f, .17f, .026f) * (paint * gain),
+                c1 = if (paint == 0f) c1 else c1 + Rgb(.38f, .17f, .026f) * (paint * gain),
                 c2 = c2,
                 basePinned = true,
             )

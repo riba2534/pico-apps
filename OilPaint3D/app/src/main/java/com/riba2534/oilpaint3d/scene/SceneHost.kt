@@ -3,6 +3,7 @@ package com.riba2534.oilpaint3d.scene
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.riba2534.oilpaint3d.BuildConfig
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.resource.BlendingMode
@@ -65,12 +66,24 @@ class OutdoorBatch(
     var submitted = visible
         private set
 
+    internal var compactUs = 0L
+        private set
+    internal var submitUs = 0L
+        private set
+
     fun submit() {
+        val begin = if (BuildConfig.DEBUG) System.nanoTime() else 0L
         visible = builder.vertexCount / 4
         val data = builder.finishQuads(smaller)
         val destination = if (data === builder) full else models[smaller.indexOf(data)]
-        if (visible > 0 && !RawMeshFactory.updateDynamicVertices(destination.second, data)) return
-        submitted = if (visible > 0) data.vertexCount / 4 else 0
+        val ready = if (BuildConfig.DEBUG) System.nanoTime() else 0L
+        val ok = visible == 0 || RawMeshFactory.updateDynamicVertices(destination.second, data)
+        if (BuildConfig.DEBUG) {
+            compactUs = (ready - begin) / 1000
+            submitUs = if (visible == 0) 0L else (System.nanoTime() - ready) / 1000
+            if (ok) submitted = if (visible > 0) data.vertexCount / 4 else 0
+        }
+        if (!ok) return
         val next = if (visible > 0) destination.first else null
         if (next !== active) {
             active?.enabled = false
@@ -181,7 +194,9 @@ object SceneHost {
 
     suspend fun createSharedMaterials(assets: android.content.res.AssetManager, onProgress: (Float, String) -> Unit): SharedOilMaterials {
         onProgress(0.02f, "研磨厚涂油画笔触图集 · Mixing impasto brushes")
-        val archive = PaintArchive(open = { assets.open(it) }, log = { Log.i(TAG, it) })
+        val archive = PaintArchive(open = { assets.open(it) }, log = if (BuildConfig.DEBUG) {
+            { message -> if (BuildConfig.DEBUG) Log.i(TAG, message) }
+        } else null)
         val atlasPair = withContext(Dispatchers.Default) {
             val fallback by lazy { BrushAtlas.renderPixelsSync() }
             val pigment = async { bitmap(archive.pixels("impasto", 2048 * 1024) { fallback.impastoPixels }, 2048, true) }
@@ -324,7 +339,7 @@ object SceneHost {
         shared: SharedOilMaterials,
         onProgress: (Float, String) -> Unit,
     ): BuiltAuroraScene {
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         var bakedVeil = false
         val (prep, skyBitmap, groundBitmap) = withContext(Dispatchers.Default) {
             val scene = async { AuroraSceneBuilder.prepare(shared.archive) { p, label -> onProgress(p * 0.72f, label) } }
@@ -343,8 +358,8 @@ object SceneHost {
             }
             Triple(prepared, sky.await(), bitmap(ground, 1024))
         }
-        val t1 = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Aurora CPU prepare ${t1 - t0} ms")
+        val t1 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Aurora CPU prepare ${t1 - t0} ms")
         onProgress(0.76f, "上传 4K 极光画布到显存 · Uploading textures & strokes")
 
         // Opaque sky sphere MUST keep depthWrite = true in Full stage style!
@@ -374,7 +389,7 @@ object SceneHost {
 
         val skyRoot = Entity().apply { setName("auroraSkyRoot") }
         skyRoot.addChild(uploadEntity("aurora_sky_dome", prep.skyDome, skyMat).first)
-        Log.i(TAG, "staticVeilBaked=$bakedVeil")
+        if (BuildConfig.DEBUG) Log.i(TAG, "staticVeilBaked=$bakedVeil")
         if (!bakedVeil) {
             val fallback = withContext(Dispatchers.Default) { AuroraSceneBuilder.buildAuroraVeilStrokes() }
             skyRoot.addChild(uploadEntity("aurora_veil_strokes", fallback, shared.glowAdditive).first)
@@ -418,8 +433,8 @@ object SceneHost {
         val (wandererRoot, wandererCloakEnt, wandererLanternEnt) = mountWanderer("aurora", prep.wanderer, shared)
         worldRoot.addChild(wandererRoot)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Aurora ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Aurora ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
         onProgress(1.0f, "极光画卷完成")
         return BuiltAuroraScene(
             terrain = prep.terrain,
@@ -455,7 +470,7 @@ object SceneHost {
         shared: SharedOilMaterials,
         onProgress: (Float, String) -> Unit,
     ): BuiltAutumnScene {
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
         val (prep, skyBitmap, groundBitmap) = withContext(Dispatchers.Default) {
             val scene = async { AutumnSceneBuilder.prepare(shared.archive) { p, label -> onProgress(p * 0.72f, label) } }
             val sky = async {
@@ -468,8 +483,8 @@ object SceneHost {
             }
             Triple(prepared, sky.await(), bitmap(ground, 1024))
         }
-        val t1 = SystemClock.elapsedRealtime()
-        Log.i(TAG, "Autumn CPU prepare ${t1 - t0} ms")
+        val t1 = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Autumn CPU prepare ${t1 - t0} ms")
         onProgress(0.76f, "上传 4K 秋林与清溪画布到显存 · Uploading forest canvas")
 
         val skyTex = TextureResource.create(skyBitmap, srgbOption("autumn_sky_4k"))
@@ -523,8 +538,8 @@ object SceneHost {
         val (wandererRoot, wandererCloakEnt, _) = mountWanderer("autumn", prep.wanderer, shared)
         worldRoot.addChild(wandererRoot)
 
-        val totalMs = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "Autumn ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
+        val totalMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() - t0 else 0L
+        if (BuildConfig.DEBUG) Log.i(TAG, "Autumn ready in $totalMs ms (CPU=${t1 - t0} ms, SDK mount=${totalMs - (t1 - t0)} ms)")
         onProgress(1.0f, "秋日林海完成")
         return BuiltAutumnScene(
             terrain = prep.terrain,

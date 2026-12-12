@@ -13,6 +13,7 @@ import com.pico.spatial.core.ecs.resource.RawMeshDescriptorBuilder
 import com.pico.spatial.core.ecs.resource.RawMeshStreamAttribute
 import com.pico.spatial.core.ecs.resource.RawMeshStreamLayout
 import com.pico.spatial.core.math.Vector3
+import com.riba2534.oilpaint3d.BuildConfig
 import com.riba2534.oilpaint3d.oil.Quat
 import com.riba2534.oilpaint3d.oil.Vec3
 import java.nio.ByteBuffer
@@ -124,8 +125,12 @@ object RawMeshFactory {
             buf.asFloatBuffer().put(packed, 0, count)
             true
         }
-        if (ok) dynamicBytes += count * 4L
-        else if (++failures % 60L == 1L) android.util.Log.w("OilPaintPerf", "Mesh update failed count=$failures")
+        if (BuildConfig.DEBUG) {
+            if (ok) dynamicBytes += count * 4L
+            else if (++failures % 60L == 1L) android.util.Log.w("OilPaintPerf", "Mesh update failed count=$failures")
+        } else if (!ok && ++failures % 60L == 1L) {
+            android.util.Log.w("OilPaint3D", "Mesh update failed")
+        }
         return ok
     }
 

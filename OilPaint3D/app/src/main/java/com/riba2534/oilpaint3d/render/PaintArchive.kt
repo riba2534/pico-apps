@@ -10,7 +10,7 @@ import java.util.zip.CRC32
 class PaintArchive(
     private val open: ((String) -> InputStream)? = null,
     private val save: ((String) -> OutputStream)? = null,
-    private val log: (String) -> Unit = {},
+    private val log: ((String) -> Unit)? = null,
 ) {
     private fun read(key: String): DataInputStream? = open?.invoke("$key.oil")?.buffered()?.let(::DataInputStream)
     private fun write(key: String): DataOutputStream? = save?.invoke("$key.oil")?.buffered()?.let(::DataOutputStream)
@@ -29,16 +29,16 @@ class PaintArchive(
     }
 
     private fun <T> cached(key: String, load: DataInputStream.() -> T, store: DataOutputStream.(T) -> Unit, make: () -> T): T {
-        val start = System.nanoTime()
+        val start = if (log != null) System.nanoTime() else 0L
         try {
             read(key)?.use {
                 check(it.readInt() == 0x4f494c32)
                 val result = it.load()
-                log("$key loaded ${(System.nanoTime() - start) / 1000000} ms")
+                log?.invoke("$key loaded ${(System.nanoTime() - start) / 1000000} ms")
                 return result
             }
         } catch (e: Exception) {
-            log("$key fallback $e")
+            log?.invoke("$key fallback $e")
         }
         val value = make()
         write(key)?.use {
@@ -150,7 +150,7 @@ class PaintArchive(
             for (mesh in chunks) {
                 val v = mesh.vertexCount
                 val i = mesh.indexCount
-                log("$key vertices=$v indices=$i")
+                log?.invoke("$key vertices=$v indices=$i")
                 require((0 until i).all { mesh.indices[it] in 0 until v })
                 writeInt(v)
                 writeInt(i)

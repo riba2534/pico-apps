@@ -132,6 +132,37 @@ class CabinAndStreamTest {
         }
     }
 
+    @Test fun movingCurtainsMatchTheUncachedPigmentsForAllSeeds() {
+        val seeds = AuroraSceneBuilder.buildRaySeeds()
+        assertEquals(1450, seeds.size)
+        for (seed in seeds) {
+            val r = seed.r
+            val q = seed.q
+            val start = when (seed.kind) {
+                0 -> if (r.x < .55f) (q.y - .35f) * .04f else seed.s0 * .65f
+                1 -> seed.s0 * .5f
+                else -> (q.y - .5f) * .025f
+            }
+            assertEquals(start, seed.start, 0f)
+            for (intensity in listOf(0f, .35f, .53f, 1.7f)) {
+                val tip = minOf(1.05f, start + .25f + .4f * intensity)
+                val base = when (seed.kind) {
+                    0, 1 -> OilColor.curtainColour(start, intensity)
+                    2 -> Rgb(.45f, 1f, .46f).mix(Rgb(.85f, 1f, .82f), .35f + .45f * r.x)
+                    else -> Rgb(.95f, .28f, .62f).mix(Rgb(.75f, .22f, .88f), r.x)
+                }
+                val cap = when (seed.kind) {
+                    0 -> OilColor.curtainColour(tip, intensity)
+                    1 -> OilColor.curtainColour(minOf(1f, start + (.36f + .32f * r.z)), intensity)
+                    2 -> Rgb(.08f, .92f, .55f)
+                    else -> Rgb(.55f, .15f, .75f)
+                }
+                assertEquals(OilColor.jitter(base, r.y, r.z, r.x, .22f), seed.bottom(intensity))
+                assertEquals(OilColor.jitter(cap, q.y, q.z, q.x, .22f), seed.top(tip, intensity))
+            }
+        }
+    }
+
     @Test fun tieredRayUploadsKeepEveryVisibleVertexAndTheSameTriangleOrder() {
         val seeds = AuroraSceneBuilder.buildRaySeeds()
         fun pool(n: Int) = StrokeMeshBuilder(n).apply {

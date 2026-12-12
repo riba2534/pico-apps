@@ -64,10 +64,12 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     // The SDK only uploads vertex data after creation. Freeze initial bounds
     // and topology and write directly to the interleaved buffer on rewrites.
     private var streamingCount = 0
+    private var dirtyFloats = 0
     internal fun streamVertices() {
         check(vertexCount > 0 && bakedVertices == null)
         packedVertices()
         streamingCount = vertexCount
+        dirtyFloats = vertexCount * 12
     }
 
     private object Transfer {
@@ -109,8 +111,14 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
         val dst = compact.firstOrNull { vertexCount <= it.streamingCount } ?: this
         check(vertexCount <= dst.streamingCount)
         val written = vertexCount * 12
-        if (dst !== this) scratch.copyInto(dst.scratch, endIndex = written)
-        dst.scratch.fill(0f, written, dst.streamingCount * 12)
+        if (dst !== this) {
+            scratch.copyInto(dst.scratch, endIndex = written)
+            // This builder is also a staging area. A later, larger tier can
+            // expose its prefix even if the full mesh was hidden meanwhile.
+            dirtyFloats = max(dirtyFloats, written)
+        }
+        if (written < dst.dirtyFloats) dst.scratch.fill(0f, written, dst.dirtyFloats)
+        dst.dirtyFloats = written
         dst.vertexCount = dst.streamingCount
         dst.indexCount = dst.streamingCount / 4 * 6
         return dst
@@ -482,6 +490,7 @@ class StrokeMeshBuilder(initialQuads: Int = 4096) {
     }
 
     fun clearForRewrite() {
+        dirtyFloats = max(dirtyFloats, vertexCount * 12)
         vertexCount = 0
         indexCount = 0
     }

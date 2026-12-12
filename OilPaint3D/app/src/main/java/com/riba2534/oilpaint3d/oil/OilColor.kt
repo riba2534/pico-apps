@@ -68,8 +68,22 @@ object OilColor {
     /** Broken colour via Rodrigues hue twist + saturation + value variation (`jitter`). */
     fun jitter(c: Rgb, rx: Float, ry: Float, rz: Float, amount: Float): Rgb {
         val a = (ry - 0.5f) * 0.9f * amount
-        val ca = cos(a)
-        val sa = sin(a)
+        return jitterWith(c, cos(a), sin(a), 1f + (rz - 0.5f) * 0.7f * amount,
+            1f + (rx - 0.5f) * 0.5f * amount)
+    }
+
+    /** A moving stroke keeps its seed and pigment twist for the whole scene. */
+    internal class FixedJitter(rx: Float, ry: Float, rz: Float, amount: Float) {
+        private val angle = (ry - 0.5f) * 0.9f * amount
+        private val ca = cos(angle)
+        private val sa = sin(angle)
+        private val sat = 1f + (rz - 0.5f) * 0.7f * amount
+        private val value = 1f + (rx - 0.5f) * 0.5f * amount
+
+        fun apply(c: Rgb) = jitterWith(c, ca, sa, sat, value)
+    }
+
+    private fun jitterWith(c: Rgb, ca: Float, sa: Float, sat: Float, valMul: Float): Rgb {
         val k = 0.57735027f
         val dotKc = k * (c.r + c.g + c.b)
         val cx = k * c.b - k * c.g
@@ -79,11 +93,9 @@ object OilColor {
         var gg = c.g * ca + cy * sa + k * dotKc * (1f - ca)
         var bb = c.b * ca + cz * sa + k * dotKc * (1f - ca)
         val lum = rr * 0.3f + gg * 0.59f + bb * 0.11f
-        val sat = 1f + (rz - 0.5f) * 0.7f * amount
         rr = lum + (rr - lum) * sat
         gg = lum + (gg - lum) * sat
         bb = lum + (bb - lum) * sat
-        val valMul = 1f + (rx - 0.5f) * 0.5f * amount
         return Rgb(max(0f, rr * valMul), max(0f, gg * valMul), max(0f, bb * valMul))
     }
 
@@ -234,10 +246,15 @@ object OilColor {
         return Rgb(0.08f, 0.60f, 0.38f) * ((band + low) * smoothstep(1.7f, 0.4f, abs(az)) * glow)
     }
 
-    fun curtainColour(s: Float, intensity: Float): Rgb {
+    internal fun curtainBase(s: Float): Rgb {
         var c = Rgb(0.05f, 0.92f, 0.45f).mix(Rgb(0.03f, 0.55f, 0.62f), smoothstep(0.18f, 0.50f, s))
         c = c.mix(Rgb(0.50f, 0.20f, 0.82f), smoothstep(0.45f, 0.80f, s))
-        c = c.mix(Rgb(0.78f, 0.20f, 0.55f), smoothstep(0.80f, 1.10f, s))
+        return c.mix(Rgb(0.78f, 0.20f, 0.55f), smoothstep(0.80f, 1.10f, s))
+    }
+
+    fun curtainColour(s: Float, intensity: Float): Rgb = curtainColour(s, intensity, curtainBase(s))
+
+    internal fun curtainColour(s: Float, intensity: Float, c: Rgb): Rgb {
         val footBoost = (1f - smoothstep(0f, 0.16f, s)) * smoothstep(0.30f, 0.85f, intensity)
         return c.mix(Rgb(0.38f, 1.00f, 0.36f), footBoost)
     }
