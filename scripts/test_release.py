@@ -13,12 +13,16 @@ import unittest
 GAMES = ("AbyssalGarden", "CrimsonLoong", "OilPaint3D", "StarDrift", "SkyCoaster")
 COLLECTION = ("--games", "v2.0.0")
 SINGLE = ("--app", "StarDrift", "v2.0.0")
+HARBOR = ("--app", "NeonHarbor", "v2.1.0", "--release")
+HARBOR_TAG = "neon-harbor-v2.1.0"
+HARBOR_APK = "NeonHarbor-v2.1.0-release.apk"
 
 # The test PATH contains only the tools below and explicitly selected utilities.
 # APK doubles contain the app and variant so renaming a file cannot change its manifest.
 TOOLS = r"""#!/bin/bash
 set -eu
 tool=${0##*/}
+harbor="${STAGE:-$HOME}/NeonHarbor-v2.1.0-release.apk"
 echo "$tool" >> "$LOG"
 if [[ "$*" == *stdin_probe* ]] || env | grep -q stdin_probe; then
   echo leaked >> "$LOG"
@@ -29,9 +33,19 @@ case "$tool" in
     case "$3" in
       remote) echo https://github.com/example/fixture.git ;;
       rev-parse) echo "$OID" ;;
-      status) ;;
+      status) if [[ "$FAIL" == dirty ]]; then echo changed; fi ;;
       ls-remote)
+        if [[ "$FAIL" == stale ]]; then OID=outdated; fi
         printf '%s\trefs/heads/main\n' "$OID"
+        if [[ -f "$harbor" ]]; then
+          case "$FAIL" in
+            late-swap) echo changed >> "$harbor" ;;
+            late-link) mv "$HOME/link" "$harbor" ;;
+            late-extra) echo other > "$STAGE/.extra.APK" ;;
+            late-list) echo extra >> "$STAGE/.SHA256SUMS.tmp" ;;
+            late-tag) echo existing ;;
+          esac
+        fi
         if [[ "$FAIL" == tag ]]; then echo existing; fi ;;
       *) exit 90 ;;
     esac ;;
@@ -40,6 +54,11 @@ case "$tool" in
     [[ "$FAIL" != upload ]] || exit 32 ;;
   shasum|sha256sum)
     if [[ "$FAIL" == checksum && "$*" == *"-c "* ]]; then exit 33; fi
+    if [[ "$*" == *"-c "* && "$FAIL" == changed-list ]]; then
+      "$CHECKSUM" "$@"
+      echo extra >> .SHA256SUMS.tmp
+      exit 0
+    fi
     exec "$CHECKSUM" "$@" ;;
   keytool)
     read -r probe
@@ -55,6 +74,14 @@ case "$tool" in
     dir=app/build/outputs/apk/$variant
     mkdir -p "$dir"
     echo "$app $variant" > "$dir/$file"
+    if [[ "$app" == NeonHarbor && -n "${STAGE:-}" ]]; then
+      case "$FAIL" in
+        extra) cp "$dir/$file" "$STAGE/.old.APK" ;;
+        stray) echo old > "$STAGE/.old.txt" ;;
+        collision) echo existing > "$harbor" ;;
+        manifest) echo existing > "$STAGE/SHA256SUMS.txt" ;;
+      esac
+    fi
     if [[ "$app" == SkyCoaster && -n "${STAGE:-}" ]]; then
       first="$STAGE/AbyssalGarden-v2.0.0-release.apk"
       case "$FAIL" in
@@ -72,15 +99,29 @@ case "$tool" in
     read -r app variant < "$3"
     if [[ "$2" == xmltree ]]; then
       if [[ "$FAIL" == testOnly ]]; then echo 'android:testOnly(0x01010272)=(type 0x12)0xffffffff'; fi
+      if [[ "$FAIL" == replay ]]; then echo 'android:name="com.riba2534.neonharbor.Replay"'; fi
+      if [[ "$FAIL" == replay-action ]]; then echo 'android:name="com.riba2534.neonharbor.DEBUG_REPLAY"'; fi
+      if [[ "$FAIL" == source-swap && "$3" == *-unsigned.apk ]]; then echo changed >> "$3"; fi
+      if [[ "$3" == "$harbor" ]]; then
+        case "$FAIL" in
+          swap) echo changed >> "$3" ;;
+          link) mv "$HOME/link" "$3" ;;
+          renamed) mv "$3" "$STAGE/other.apk" ;;
+          missing) mv "$3" "$HOME/missing" ;;
+        esac
+      fi
       exit 0
     fi
     [[ "$2" == badging ]]
     major=2
     if [[ "$app" == HelloPico || "$app" == IPhoneDuo || "$FAIL" == legacy ]]; then major=1; fi
-    code=${major}0000
+    code=${major}0000 version=$major.0.0
+    if [[ "$app" == NeonHarbor ]]; then code=20100 version=2.1.0; fi
+    if [[ "$FAIL" == version ]]; then version=2.0.0; fi
     if [[ "$FAIL" == code ]]; then code=1; fi
     pkg=$(echo "$app" | tr '[:upper:]' '[:lower:]')
-    echo "package: name='com.riba2534.$pkg' versionCode='$code' versionName='$major.0.0' sdk"
+    if [[ "$FAIL" == package ]]; then pkg=stardrift; fi
+    echo "package: name='com.riba2534.$pkg' versionCode='$code' versionName='$version' sdk"
     echo "native-code: 'arm64-v8a'"
     echo "launchable-activity: name='main'"
     if [[ "$variant" == debug || "$FAIL" == debug ]]; then echo application-debuggable; fi ;;
@@ -119,12 +160,12 @@ class ReleaseTest(unittest.TestCase):
         pin = hashlib.sha256(b"fixture").hexdigest()
         source = Path(__file__).with_name("release.sh").read_text()
         self.script.write_text(re.sub(r"(?m)^V1_SIGNER=.*$", "V1_SIGNER=" + pin, source))
-        for name in "awk basename cat cp cut dirname du env grep mkdir mv sed tr".split():
+        for name in "awk basename cat cmp cp cut dirname du env grep mkdir mv sed tr".split():
             (binary / name).symlink_to(shutil.which(name))
         checksum = shutil.which("shasum") or shutil.which("sha256sum")
         tools = [binary / name for name in ("gh", "git", "keytool", "java", Path(checksum).name)]
         tools += [sdk / name for name in ("apksigner", "zipalign", "aapt")]
-        tools += [self.root / name / "gradlew" for name in (*GAMES, "IPhoneDuo", "HelloPico")]
+        tools += [self.root / name / "gradlew" for name in (*GAMES, "IPhoneDuo", "HelloPico", "NeonHarbor")]
         for tool in tools:
             tool.parent.mkdir(exist_ok=True)
             tool.write_text(TOOLS)
@@ -192,6 +233,80 @@ class ReleaseTest(unittest.TestCase):
             out = "bad-" + version
             self.invoke("--app", "StarDrift", version, "--skip-build", "--out-dir", out, fail=failure)
             self.assertEqual(list((self.cwd / out).iterdir()), [])
+
+    def test_harbor_single_non_latest(self):
+        calls = self.invoke(*HARBOR, "--dry-run", ok=True)
+        self.assertNotIn("git", calls)
+        self.assertEqual(calls.count("gradlew"), 1)
+        local = self.root / "dist" / HARBOR_TAG
+        out = self.cwd / "separate stage"
+        self.invoke(*HARBOR, "--publish", "--out-dir", out, ok=True, uploads=1)
+        expected = hashlib.sha256(b"NeonHarbor release\n").hexdigest() + "  " + HARBOR_APK + "\n"
+        for folder in (local, out):
+            self.assertEqual({p.name for p in folder.iterdir()}, {HARBOR_APK, "SHA256SUMS.txt"})
+            self.assertEqual((folder / "SHA256SUMS.txt").read_text(), expected)
+        self.assertEqual(self.args.read_text().splitlines(), [
+            "release", "create", HARBOR_TAG, str(out / HARBOR_APK), str(out / "SHA256SUMS.txt"),
+            "--title", "NeonHarbor v2.1.0", "--target", self.env["OID"], "--repo",
+            "github.com/example/fixture", "--generate-notes", "--latest=false"])
+        self.assertEqual(self.invoke(*HARBOR, "--publish", "--out-dir", out), [])
+
+    def test_harbor_invalid_arguments_never_reach_tools(self):
+        invalid = [HARBOR[:2], HARBOR[:-1], ("--ap", *HARBOR[1:]),
+                   (*HARBOR[:-1], "--rel"), ("--app", "StarDrift", "v2.1.0-rc", "--release"),
+                   ("--games", "v2.0.0-rc"), ("--all", "v1.0.0-rc"),
+                   ("--games", "v2.1.0"), ("--all", "v2.1.0"), ("--games", "v1.0.0"),
+                   ("--all", "v2.0.0"), (*HARBOR, *COLLECTION), (*COLLECTION, *HARBOR),
+                   (*HARBOR, *SINGLE), (*HARBOR, "--all", "v1.0.0")]
+        invalid += [("--app", name, "v2.1.0", "--release") for name in
+                    ("", "Neon", "neonharbor", "Neonharbor", "NeonHarbor ", "neon-harbor",
+                     "../NeonHarbor", *GAMES, "HelloPico", "IPhoneDuo")]
+        invalid += [(*HARBOR[:2], version, "--release") for version in
+                    ("", "v2.1", "2.1.0", "v2.01.0", "v2.1.00", "v2.1.0-rc", "v2.1.0+build",
+                     "v1.0.0", "v2.0.0", "v2.1.1")]
+        invalid += [(*HARBOR, flag) for flag in
+                    ("--latest", "--prerelease", "--skip-build", "--skip-tests", "--dry-run",
+                     "--out-dir", "--notes-file")]
+        for args in invalid:
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, "--publish"), [])
+                if "--dry-run" not in args:
+                    self.assertEqual(self.invoke(*args, "--dry-run"), [])
+        self.assertFalse((self.root / "dist").exists())
+        self.assertFalse(list(self.cwd.iterdir()))
+
+    def test_harbor_gradle_overlap(self):
+        project = self.root / "NeonHarbor"
+        build = project / "app/build"
+        alias = self.cwd / "alias"
+        alias.symlink_to(project, target_is_directory=True)
+        for path in (build, build / "outputs", build / "outputs/apk/release",
+                     build / "outputs/apk/release/sub", alias / "app/build/out",
+                     project / "../NeonHarbor/app/build/out"):
+            with self.subTest(path=path):
+                self.assertEqual(self.invoke(*HARBOR, "--publish", "--out-dir", path), [])
+                self.assertFalse(build.exists())
+
+    def test_harbor_bad_artifacts_never_upload(self):
+        for failure in ("package", "version", "code", "debug", "testOnly", "replay", "replay-action",
+                        "signedDebug", "alignment", "signer", "checksum", "source-swap", "swap", "link",
+                        "extra", "stray", "missing", "renamed", "collision", "manifest", "changed-list",
+                        "late-swap", "late-list", "late-extra", "late-link", "late-tag", "tag", "dirty", "stale"):
+            with self.subTest(failure=failure):
+                out = self.cwd / failure
+                self.env["STAGE"] = str(out)
+                if failure in ("link", "late-link"):
+                    same = self.cwd / (failure + ".payload")
+                    same.write_text("NeonHarbor release\n")
+                    (self.cwd.parent / "link").symlink_to(same)
+                self.invoke(*HARBOR, "--publish", "--out-dir", out, fail=failure)
+                manifest = out / "SHA256SUMS.txt"
+                if failure == "manifest":
+                    self.assertEqual(manifest.read_text(), "existing\n")
+                else:
+                    self.assertFalse(manifest.exists())
+                if failure == "collision":
+                    self.assertEqual((out / HARBOR_APK).read_text(), "existing\n")
 
     def test_legacy_requires_one_version(self):
         self.invoke("--all", "v2.0.0", "--dry-run", "--out-dir", "mixed")

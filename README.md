@@ -7,7 +7,7 @@
 <p align="center">
   <strong>面向 PICO Space Pro 的开源空间计算与全沉浸 3D 应用合集</strong>
   <br />
-  五款全沉浸游戏 · 一款混合现实展品 · 一个空间窗口示例
+  六款全沉浸应用 · 一款混合现实展品 · 一个空间窗口示例
 </p>
 
 <p align="center">
@@ -36,17 +36,21 @@
 
 **pico-apps** 收录面向 **PICO Space Pro（PICO OS 6.3+）** 的原生空间应用，使用 PICO Spatial SDK 6.3.4 和 Kotlin。每个应用都是独立的 Gradle 工程。点击游戏名可查看完整键位、玩法和资源生成方法。
 
-- **2.0.0** 更新深海花园、赤龍、立体油画世界和星轨漂移，新增云巅过山车。五款游戏均以全沉浸场景运行，版本号为 `20000`。
+- **[雾港夜行 2.1.0](NeonHarbor/README.md)** 单独发布，版本码为 `20100`。从九里面馆出发，在雨夜的九里街寻找四座声标，也可以自由看街景、听电台。
+- **2.0.0** 更新深海花园、赤龍、立体油画世界和星轨漂移，新增云巅过山车。五款游戏均以全沉浸场景运行，版本码为 `20000`。
 - **[首版 v1.0.0](https://github.com/riba2534/pico-apps/releases/tag/v1.0.0)** 收录前四款游戏及 IPhoneDuo、HelloPico，共六个调试包，版本号为 `10000`。后两款仍用首版。
 
 ## 应用一览
 
-点击游戏名查看操作说明，点击文件名下载。**五款游戏**用 [v2.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v2.0.0)的签名安装包和 [v2.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/SHA256SUMS.txt)。若附件尚未上线，可先[从源码构建](#从源码构建)。
+点击应用名查看玩法，点击文件名下载。请按版本分目录存放安装包和同名的 `SHA256SUMS.txt`。
 
-**IPhoneDuo 和 HelloPico** 仍用 [v1.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v1.0.0)的调试包和 [v1.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v1.0.0/SHA256SUMS.txt)。请分目录存放两个版本的同名清单。
+- **雾港夜行** 单独发布。发布后可从 [2.1.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/neon-harbor-v2.1.0)获取下表中的安装包和[校验清单](https://github.com/riba2534/pico-apps/releases/download/neon-harbor-v2.1.0/SHA256SUMS.txt)。发布前可先[从源码构建](NeonHarbor/README.md#从源码构建)。
+- **五款游戏** 使用 [v2.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v2.0.0)的签名安装包和 [v2.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/SHA256SUMS.txt)。
+- **IPhoneDuo 和 HelloPico** 仍用 [v1.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v1.0.0)的调试包和 [v1.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v1.0.0/SHA256SUMS.txt)。
 
 | 图标 | 应用与包名 | 从哪里开始 | 版本与分发文件 |
 | :---: | --- | --- | --- |
+| <img src="NeonHarbor/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="NeonHarbor" /> | **[NeonHarbor 雾港夜行](NeonHarbor/README.md)**<br />`com.riba2534.neonharbor` | 点「导航 X」打开地图，按鱼市、轨道、船坞、天桥的顺序敲响声标。收起地图后走到红钮旁扣扳机，或在地图上点「前往声标」再点「敲响」。支持坐姿和站姿。 | [NeonHarbor-v2.1.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/neon-harbor-v2.1.0/NeonHarbor-v2.1.0-release.apk) |
 | <img src="assets/logos/abyssal-garden.png" width="44" alt="AbyssalGarden" /> | **[AbyssalGarden 深海花园](AbyssalGarden/README.md)**<br />`com.riba2534.abyssalgarden` | 选「潜入深海」自由游动，或选「**鲸歌寻舱**」。在鲸尾和水母亮带分别发声呐，进舱听三声示范，用左、右扳机回奏低、高音。也可选「单手寻舱」。 | [AbyssalGarden-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/AbyssalGarden-v2.0.0-release.apk) |
 | <img src="assets/logos/crimson-loong.png" width="44" alt="CrimsonLoong" /> | **[CrimsonLoong 赤龍](CrimsonLoong/README.md)**<br />`com.riba2534.crimsonloong` | 默认自由观影，按 B 换机位。控制台选「**双龍御珠**」开始双手柄挑战。握住右握把托珠，扣右扳机蓄焰。光环变金时松开右扳机、扣左扳机引雷，共三拍。 | [CrimsonLoong-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/CrimsonLoong-v2.0.0-release.apk) |
 | <img src="assets/logos/oil-paint-3d.png" width="44" alt="OilPaint3D" /> | **[OilPaint3D 立体油画世界](OilPaint3D/README.md)**<br />`com.riba2534.oilpaint3d` | 在极光画室选「**借火入画**」。用右扳机点金盏后松开，沿亮点描三笔，也可用面板辅助。选「去溪桥」引流，让三片叶中至少两片归湾。回访仍选「借火入画」续画。 | [OilPaint3D-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/OilPaint3D-v2.0.0-release.apk) |
@@ -57,9 +61,13 @@
 
 ## 实机画面
 
-以下为 PICO Space Pro 的合成截屏。星轨、赤龍、深海和过山车取自 2.0 开发版，头显静置，无真人佩戴。取景用了应用内机位、面板辅助或模拟驾驶。油画沿用早前开发版的雪脊图。点击游戏名可看原图和取景说明。
+以下为 PICO Space Pro 的合成截屏。雾港取自 2.1.0 开发版，星轨、赤龍、深海和过山车取自 2.0 开发版。取景时头显静置，无真人佩戴，使用调试机位、面板辅助或模拟驾驶。油画沿用早前开发版的雪脊图。点击游戏名可看原图和取景说明。
 
 <table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/neon-harbor/market-entrance.png" alt="灯笼和摊位之间的九里面馆，雨水映着招牌" width="420" /><br /><a href="NeonHarbor/README.md#实机画面">雾港夜行</a> · 从街口望向九里面馆</td>
+    <td align="center"><img src="assets/screenshots/neon-harbor/bridge.png" alt="天桥上的声标、桥下的船和对岸的潮汐电台" width="420" /><br /><a href="NeonHarbor/README.md#实机画面">雾港夜行</a> · 从天桥看水道和潮汐电台</td>
+  </tr>
   <tr>
     <td align="center"><img src="assets/screenshots/abyssal-garden/whale-tail.png" alt="鲸尾形礁石与浮游水母" width="420" /><br /><a href="AbyssalGarden/README.md#实机画面">深海花园</a> · 高画质调试机位</td>
     <td align="center"><img src="assets/screenshots/crimson-loong/fire-and-ice.png" alt="山谷楼阁上空的冰火交汇" width="420" /><br /><a href="CrimsonLoong/README.md#实机画面">赤龍</a> · 山谷全景暂停在 64.5 秒</td>
@@ -76,12 +84,14 @@
 
 ### 开发版更新间隔
 
-在同一台静置、无人佩戴的头显上，使用开发版单独计时，期间不截图。每秒更新次数为完整间隔数除以总秒数，P95 为间隔的第 95 百分位。其中一批间隔从同轮原始记录补读并核对。
+在同一台静置、无人佩戴的 PICO Space Pro 上，使用开发版单独计时，期间不截图。每秒更新次数为应用更新回调的完整间隔数除以总秒数，P95 为间隔的第 95 百分位。雾港的夜市和天桥分别启动应用，各测 30 秒。
 
-各场景负载不同，不能据此排名或推算头显刷新率、双眼提交帧率。数据只代表这台设备上的应用更新，未验证真人佩戴、实体手柄操作或双眼舒适度。
+各场景负载不同，不能据此排名或推算提交帧率、双眼显示效果或发行包性能。计时未覆盖真人佩戴、实体手柄操作、眩晕或听感。
 
 | 游戏 | 取样场景 | 完整间隔数 | 每秒更新次数 | P95 毫秒 |
 | --- | --- | ---: | ---: | ---: |
+| 雾港夜行 | 夜市 | 1351 | 45.00 | 22.78 |
+| 雾港夜行 | 天桥 | 2699 | 89.97 | 11.53 |
 | 星轨漂移 | 图集仪表，模拟驾驶 | 2965 | 89.91 | 11.535 |
 | 赤龍 | 常规山谷全景，第 48 至 78 秒 | 1163 | 38.75 | 35.723 |
 | 深海花园 | 高档鲸尾，约 30 秒 | 900 | 30.00 | 34.640 |
@@ -105,7 +115,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 sha256sum --ignore-missing -c SHA256SUMS.txt
 ```
 
-**GitHub 侧载签名。** 五款游戏的 `-release.apk` 是不可调试、非测试的 Release 构建。五款游戏均用首版的本地开发证书（Android Debug）签署，便于首版已有的四款游戏原位升级。该证书仅用于 GitHub 侧载，与商店发行签名不同。
+**GitHub 侧载签名。** 雾港夜行和 v2.0.0 五款游戏的 `-release.apk` 均为不可调试、非测试的 Release 构建。它们沿用首版的 Android 开发证书（Android Debug）签名，仅供侧载，未使用商店发行签名。开发证书不会开启调试功能。
 
 将 Android SDK Build Tools 35.0.0 所在目录加入 `PATH`，执行以下命令。确认验证通过、签名者仅一名，且证书 SHA-256 为 `783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8`。
 
@@ -115,7 +125,7 @@ apksigner verify --verbose --print-certs AbyssalGarden-v2.0.0-release.apk
 
 ### 2. 通过 USB 安装
 
-在 PICO Space Pro 上开启开发者模式，连接电脑并允许 USB 调试。使用 Android 平台工具安装已核验的包，之后从应用库启动。
+在 PICO Space Pro 上开启开发者模式，连接电脑并允许 USB 调试。使用 Android 平台工具安装已核验的包，之后从应用库启动。安装雾港时，验签和安装命令中的文件名都换成 `NeonHarbor-v2.1.0-release.apk`。
 
 ```bash
 adb install -r AbyssalGarden-v2.0.0-release.apk
@@ -127,6 +137,7 @@ adb install -r AbyssalGarden-v2.0.0-release.apk
 
 四款升级游戏保留首版的应用 ID 和启动入口。请从头显应用库打开游戏，等加载画面消失、菜单可以操作后再开始。暂停、隐藏菜单和回站都不会退出应用。要关闭游戏，请使用头显的系统界面。
 
+- 雾港从九里面馆开始，按 B 暂停或继续，地图里点「重来」清零进度。按 Home 返回共享空间，系统返回键不会退出。进程结束后不保存进度。
 - 深海在同一次潜游中可从菜单继续或重新寻舱。赤龍点「再试」重开挑战。两款都只保留本次运行的进度。
 - 星轨正赛记录本机最佳圈与轨迹。油画只存一幅挑战画作，「再画一幅」会替换它。过山车只在挑战到站结算时保存各档最佳分。
 
@@ -159,6 +170,7 @@ nice -n 10 ./gradlew --max-workers=2 --no-daemon :app:testReleaseUnitTest :app:l
 
 | 游戏 | 资源与生成方式 |
 | --- | --- |
+| [雾港夜行](NeonHarbor/README.md#场景与素材再生成) | 原创街区、图标和材质由项目工具生成，声音实时合成。两种构建共用[着色器源码](NeonHarbor/tools)。调试版的检视材质、回放和精确计时工具不进入发行包。 |
 | [深海花园](AbyssalGarden/README.md#重新生成资源) | 改写自 Noniv 的 Abyssal Garden，见[随包 MIT 声明](AbyssalGarden/app/src/main/assets/THIRD_PARTY_NOTICES.txt)。用 [C++ 生成器](AbyssalGarden/tools/gen_abyssal.cpp)重建网格和纹理，用[着色器脚本](AbyssalGarden/tools/build_shaders.py)与 Spatial Editor 的 `spatialbundle` 离线打包。常规构建使用仓内 `abyssal.bundle`，重新编译着色器时二进制可能不同。 |
 | [赤龍](CrimsonLoong/README.md#素材与重建) | 首版题材参考 Crimson Loong。2.0 用[本项目生成器](CrimsonLoong/tools/forge.py)生成龙、山谷、镜头、纹理和音乐，以 `WonderPackTest` 重建程序纹理缓存，无需旧网页素材。 |
 | [立体油画世界](OilPaint3D/README.md#代码与素材来源) | 改写自 Patch 的 Oil paint。部分代码采用 MIT 许可，原作程序绘制的美术采用 CC0 1.0，见[随包声明](OilPaint3D/app/src/main/assets/THIRD_PARTY_NOTICES.txt)。`:baker:bake` 预烘图集、地形和网格，[音频脚本](OilPaint3D/tools/gen_audio.py)合成声源。 |
@@ -172,7 +184,7 @@ pico-apps/
 ├── README.md                 # 仓库总览与安装构建指南
 ├── LICENSE                   # MIT 开源协议
 ├── assets/
-│   ├── logos/                # 仓库与首版应用图标，过山车直接引用工程图标
+│   ├── logos/                # 仓库与首版应用图标，过山车和雾港直接引用工程图标
 │   └── screenshots/          # 按应用归档的实机空间截屏
 ├── scripts/
 │   ├── release.sh            # 本地测试、构建、签名与校验
@@ -182,6 +194,7 @@ pico-apps/
 ├── OilPaint3D/               # 立体油画世界
 ├── StarDrift/                # 星轨漂移
 ├── SkyCoaster/               # 云巅过山车
+├── NeonHarbor/               # 雾港夜行
 ├── IPhoneDuo/                # 双屏折叠空间展品
 └── HelloPico/                # PICO Spatial SDK Planar 入门工程
 ```
@@ -192,12 +205,13 @@ pico-apps/
 
 | 范围 | 标签 | 文件名 | 本地命令示例 |
 | --- | --- | --- | --- |
+| 雾港夜行 Release | `neon-harbor-v2.1.0` | `NeonHarbor-v2.1.0-release.apk` | `nice -n 10 ./scripts/release.sh --app NeonHarbor v2.1.0 --release --dry-run` |
 | 五款游戏 Release | `v2.0.0` | `<AppName>-v2.0.0-release.apk` × 5 | `nice -n 10 ./scripts/release.sh --games v2.0.0 --dry-run` |
 | 单款游戏 Release | `star-drift-v2.0.0` | `StarDrift-v2.0.0-release.apk` | `nice -n 10 ./scripts/release.sh --app StarDrift v2.0.0 --release --dry-run` |
 
-`--games` 只包含「应用一览」中的五款全沉浸游戏。命令版本必须匹配各工程的 `versionName`，`versionCode` 按 `X × 10000 + Y × 100 + Z` 计算。脚本不改版本。
+`--games v2.0.0` 只打包深海花园、赤龍、立体油画世界、星轨漂移和云巅过山车。雾港仅接受 `--app NeonHarbor v2.1.0 --release`，输出一个 APK 和一份单行清单，单独发布时不设为默认最新。命令版本必须匹配各工程的 `versionName`，`versionCode` 按 `X × 10000 + Y × 100 + Z` 计算。脚本不改版本。
 
-Debug 仅供本地打包。`--app` 省略 `--release` 时生成 Debug 包。旧选项 `--all` 仅适用于首版六款版本一致的检出，当前版本混用会中止，无法生成校验清单。Release 不能跳过构建或测试。Debug 即使使用 `--skip-build`，也需要 Android SDK Build Tools 35.0.0 的 `aapt` 读取实际 APK 并核对版本。
+Debug 仅供本地打包。除雾港外，`--app` 省略 `--release` 时生成 Debug 包。旧选项 `--all v1.0.0` 仅适用于首版六款版本一致的检出，当前版本混用会中止，无法生成校验清单。Release 不能跳过构建或测试。Debug 即使使用 `--skip-build`，也需要 Android SDK Build Tools 35.0.0 的 `aapt` 读取实际 APK 并核对版本。
 
 签名者在仓库外保管首版密钥库，设置 `PICO_KEYSTORE` 和 `PICO_KEY_ALIAS`。脚本从标准输入读取一次口令，库和密钥使用相同口令。勿提交本地配置、口令或密钥库。脚本逐项运行正式版测试、Lint 和构建，核对包名、版本、启动入口、架构、调试及测试标记、ZIP 对齐和签名指纹，最后生成并复核 `SHA256SUMS.txt`。
 
