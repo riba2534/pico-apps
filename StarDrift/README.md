@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/riba2534/pico-apps/releases"><img src="https://img.shields.io/badge/Download-StarDrift%20APK-9333EA?style=for-the-badge" alt="Download APK" /></a>
+  <a href="https://github.com/riba2534/pico-apps/releases/download/v2.0.0/StarDrift-v2.0.0-release.apk"><img src="https://img.shields.io/badge/Download-StarDrift%20APK-9333EA?style=for-the-badge" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/Stage-Full%20Immersive-6366F1?style=for-the-badge" alt="Full Stage" />
   <img src="https://img.shields.io/badge/Spatial_SDK-6.3.4-00A8E8?style=for-the-badge" alt="Spatial SDK 6.3.4" />
   <a href="../README.md"><img src="https://img.shields.io/badge/Back-pico--apps-1E293B?style=for-the-badge" alt="Back to pico-apps" /></a>
@@ -21,7 +21,7 @@
 
 ## 第一次上赛道
 
-推荐先选 **首弯练习（X）**。右扳机加速，超过 43.2 km/h 后等待右弯提示。向右推任意摇杆四成以上，同时捏住任一侧面握把。第一格亮起时松开握把，车尾会喷出短焰。练习有转向辅助，跑过起点后 165 米或满 30 秒结算。按 A 可以重练。
+从应用库打开游戏，等「星轨漂移」标题页的四个入口出现。驾驶默认用追尾视角和摇杆转向，建议先选 **首弯练习（X）**。右扳机加速，超过 43.2 km/h 后等待右弯提示。向右推任意摇杆四成以上，同时捏住任一侧面握把。第一格亮起时松开握把，车尾会喷出短焰。练习有转向辅助，跑过起点后 165 米或满 30 秒结算。结算后按 A 或点「再来一局」可以重练。
 
 - **三圈正赛（A）** 有三名电脑对手。环站赛道长约 813.812 米，沿线有四条加速带。电脑车会为靠近的玩家留出一条通过路线，仍可能发生碰撞。
 - **模拟驾驶回放** 在标题面板启动。四辆车从固定发车位出发，按每秒 90 步的相同驾驶逻辑重跑三圈。第一圈 225 至 485 米自动切换座舱，按 B 后改为手动切换。回放不读取玩家驾驶数据，不写入纪录。
@@ -45,7 +45,7 @@
 
 ## 退出与存档
 
-从应用库启动。游戏会接管系统返回键，用于保留 B、Y 的手柄操作。暂停后按 B 回到标题，退出应用请使用头显的系统界面。未跑完的比赛不会在下次启动时续跑。
+游戏会接管系统返回键，用于保留 B、Y 的手柄操作。暂停后按 B 回到标题，退出应用请使用头显的系统界面。未跑完的比赛不会在下次启动时续跑。
 
 正赛刷新最佳圈时，应用在本机私有存储 `lap_records` 中按路线版本（当前为 `orbit-2`）保存圈速、三段用时和幽灵车的赛道轨迹。换路线不会清除旧键。模拟驾驶与首弯练习不覆盖纪录。同机升级请保留应用数据，使用同包名、兼容签名、版本号不降低的安装包。若覆盖失败，先停下核对，不要卸载或清除数据。
 
@@ -77,15 +77,21 @@ Debug 调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。本项目默
 - `game/` 是不依赖头显的 Kotlin 逻辑。赛道由闭合向心 Catmull–Rom 样条按弧长重采样。驾驶与电脑车查标量曲率，各车每帧只构造一次完整位姿。悬挂沿车身上轴与实际路面三角形求交。
 - `render/` 运行时生成车体、轮毂、赛道、弯道标牌、环站、星空及材质。车漆、轮胎、金属共用粗糙度和金属度图集。路面用多级渐远纹理和三线性过滤。
 - `GameController.kt` 和 `content/HomeStage.kt` 处理手柄、镜头、仪表、比赛、音效与生命周期。`audio/SpatialEngines.kt` 在各车尾部挂载空间声源。
-- `tools/gen_audio.py` 使用固定种子和 NumPy 合成 `app/src/main/assets/audio/` 下全部 13 个 WAV 文件。安装 uv 后可用 `tools/gen_audio.py /tmp/stardrift-audio` 重新生成并对比。
+- `tools/gen_audio.py` 使用固定种子和 NumPy 合成 `app/src/main/assets/audio/` 下全部 13 个 WAV 文件。用 uv 运行生成器，将一个空目录作为首个参数传入，即可在该目录重新生成音频并与原件对比。
 - 启动图使用本仓库已有的 [星轨漂移标志](../assets/logos/star-drift.png)，由 PICO 项目图标工具生成单层贴图、距离场与回退图。游戏代码、原创音频和图像按[仓库 MIT 许可](../LICENSE)分发。PICO 与 Android 运行库遵循各自许可。
 
 ## 实机画面
 
-下图为首版画面。静置头显的空间合成截图、辅助取景与电脑模拟驾驶只能用于核对构图和场景。真人佩戴体验、头显运行时帧率和逐眼提交需分别验证。
+来自静置的 PICO Space Pro，使用 2.0 开发版的模拟驾驶回放和居中取景，无真人佩戴。计时另用自然机位，见[开发版更新间隔](../README.md#开发版更新间隔)。
 
 <p align="center">
-  <img src="../assets/screenshots/star-drift/track-preview.jpg" alt="星轨漂移首版赛道与星空" width="820" />
+  <img src="../assets/screenshots/star-drift/race-start.png" alt="星空赛道起跑" width="820" />
   <br />
-  <sub>v1.0.0 的实机赛道预览</sub>
+  <sub>发车时从追尾视角看赛道和图集仪表。</sub>
+</p>
+
+<p align="center">
+  <img src="../assets/screenshots/star-drift/corner-flare.png" alt="入弯时的车尾火焰" width="820" />
+  <br />
+  <sub>赛车入弯，车尾亮起火焰。</sub>
 </p>

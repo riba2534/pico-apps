@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/riba2534/pico-apps/releases">查看已发布的安装包</a> · <a href="../README.md">返回项目列表</a>
+  <a href="https://github.com/riba2534/pico-apps/releases/download/v2.0.0/CrimsonLoong-v2.0.0-release.apk">下载 2.0.0 安装包</a> · <a href="../README.md">返回项目列表</a>
 </p>
 
 ## 进入山谷
 
 **赤龍 2.0.0** 面向 PICO Space Pro，使用 PICO Spatial SDK 6.3.4 的全沉浸场景。包名为 `com.riba2534.crimsonloong`，版本号为 `20000`。
 
-开场可以先选机位和声音。进入山谷后，按 A 暂停，选「盘柱苏醒」和「近观龙首」可以看清角膜反光、虹膜、鳞片边缘和龙须。选「云巅观战」与「冰火对波」可从侧面看两股吐息的交点。切回「山谷全景」与「追珠入云」，能看到山门和瀑布上方的龙珠。
+默认从「山谷全景」开始自由观影。加载时可以先选机位和声音，加载完成后看「赤龍」控制台，按 Y 可收起或展开。进入山谷后，按 A 暂停，选「盘柱苏醒」和「近观龙首」可以看清角膜反光、虹膜、鳞片边缘和龙须。选「云巅观战」与「冰火对波」可从侧面看两股吐息的交点。切回「山谷全景」与「追珠入云」，能看到山门和瀑布上方的龙珠。
 
 ## 双龍御珠
 
@@ -57,6 +57,28 @@
 | 按压摇杆 | 居中 | 居中 |
 
 向控制台点按时会抑制场景施法。右扳机的模拟量达到 0.42 才起蓄，回到 0.18 以下才重新准备。长按期间不会连续触发。
+
+## 实机画面
+
+以下为 PICO Space Pro 上常规 2.0 开发版的合成截屏，头显静置，无真人佩戴。山谷远景对波时会缩小两处吐息灯光的范围。近观、持珠、追视和挑战仍保留原有范围。
+
+<p align="center">
+  <img src="../assets/screenshots/crimson-loong/dragon-portrait.png" alt="山谷中的赤龍头部近景" width="820" />
+  <br />
+  <sub>近观龙首，查看龙角与鳞片。</sub>
+</p>
+
+<p align="center">
+  <img src="../assets/screenshots/crimson-loong/fire-and-ice.png" alt="冰火交汇时的山谷与楼阁" width="820" />
+  <br />
+  <sub>山谷全景，暂停在第 64.5 秒。</sub>
+</p>
+
+<p align="center">
+  <img src="../assets/screenshots/crimson-loong/valley-temples.png" alt="山间雾带与中殿" width="820" />
+  <br />
+  <sub>导演巡航，暂停在第 21.2 秒。</sub>
+</p>
 
 ## 构建和验证
 

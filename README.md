@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/riba2534/pico-apps/releases"><img src="https://img.shields.io/github/v/release/riba2534/pico-apps?style=for-the-badge&color=0EA5E9" alt="Latest Release" /></a>
+  <a href="https://github.com/riba2534/pico-apps/releases"><img src="https://img.shields.io/github/v/release/riba2534/pico-apps?style=for-the-badge&color=0EA5E9" alt="GitHub Releases" /></a>
   <img src="https://img.shields.io/badge/PICO_OS-6.3%2B-00A8E8?style=for-the-badge" alt="PICO OS 6.3+" />
   <img src="https://img.shields.io/badge/Spatial_SDK-6.3.4-6366F1?style=for-the-badge" alt="Spatial SDK 6.3.4" />
   <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin 2.1" />
@@ -23,6 +23,7 @@
   <a href="#pico-apps-是什么">介绍</a> ·
   <a href="#应用一览">应用一览</a> ·
   <a href="#实机画面">实机画面</a> ·
+  <a href="#开发版更新间隔">更新间隔</a> ·
   <a href="#快速安装到-pico-头显">快速安装</a> ·
   <a href="#从源码构建">源码构建</a> ·
   <a href="#仓库结构与版本发布">版本发布</a> ·
@@ -40,63 +41,62 @@
 
 ## 应用一览
 
-表中列出源码版本与对应文件名。下载安装包和同版 `SHA256SUMS.txt` 时，请在 [GitHub Releases](https://github.com/riba2534/pico-apps/releases) 核对版本和附件。只看到首版时，可按[源码构建步骤](#从源码构建)体验 2.0。
+点击游戏名查看操作说明，点击文件名下载。**五款游戏**用 [v2.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v2.0.0)的签名安装包和 [v2.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/SHA256SUMS.txt)。若附件尚未上线，可先[从源码构建](#从源码构建)。
+
+**IPhoneDuo 和 HelloPico** 仍用 [v1.0.0 发布页](https://github.com/riba2534/pico-apps/releases/tag/v1.0.0)的调试包和 [v1.0.0 校验清单](https://github.com/riba2534/pico-apps/releases/download/v1.0.0/SHA256SUMS.txt)。请分目录存放两个版本的同名清单。
 
 | 图标 | 应用与包名 | 从哪里开始 | 版本与分发文件 |
 | :---: | --- | --- | --- |
-| <img src="assets/logos/abyssal-garden.png" width="44" alt="AbyssalGarden" /> | **[AbyssalGarden 深海花园](AbyssalGarden/README.md)**<br />`com.riba2534.abyssalgarden` | 主菜单选「**鲸歌寻舱**」。在鲸尾和水母亮带各扣一次扳机发射声呐。游入沉船后听三声示范，用左、右扳机分别回奏低音和高音。也可选「单手寻舱」。 | `v2.0.0`<br />`AbyssalGarden-v2.0.0-release.apk` |
-| <img src="assets/logos/crimson-loong.png" width="44" alt="CrimsonLoong" /> | **[CrimsonLoong 赤龍](CrimsonLoong/README.md)**<br />`com.riba2534.crimsonloong` | 控制台选「**双龍御珠**」，需要双手柄。按住右握把托珠，扣下右扳机蓄焰。光环变金时松开右扳机、扣下左扳机引雷，连续合击三拍。按 B 可在自由观影时换机位。 | `v2.0.0`<br />`CrimsonLoong-v2.0.0-release.apk` |
-| <img src="assets/logos/oil-paint-3d.png" width="44" alt="OilPaint3D" /> | **[OilPaint3D 立体油画世界](OilPaint3D/README.md)**<br />`com.riba2534.oilpaint3d` | 画室选「**借火入画**」。用右扳机点金盏后松开，再沿亮点描三笔，每笔按住右扳机画到另一端再松开。选「去溪桥」，按住右扳机引流，让三片叶中至少两片归湾。也可用辅助描线。 | `v2.0.0`<br />`OilPaint3D-v2.0.0-release.apk` |
-| <img src="assets/logos/star-drift.png" width="44" alt="StarDrift" /> | **[StarDrift 星轨漂移](StarDrift/README.md)**<br />`com.riba2534.stardrift` | 在标题页按 X 进入「**首弯练习**」。右扳机给油，推摇杆转弯并按住握把漂移，亮格后松开小喷。在标题页按 A 跑三圈正赛，驾驶中按 B 切换追尾、座舱和沙盘。 | `v2.0.0`<br />`StarDrift-v2.0.0-release.apk` |
-| <img src="SkyCoaster/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="SkyCoaster" /> | **[SkyCoaster 云巅过山车](SkyCoaster/README.md)**<br />`com.riba2534.skycoaster` | 坐稳后按下任一摇杆居中，在站台选舒适或疾驰并开启「**星环挑战**」。按 A 或 X 出发，提示亮起时扣任一扳机捕捉星环。B 或 Y 暂停。只判定时机，不拍摄现实画面。 | `v2.0.0`<br />`SkyCoaster-v2.0.0-release.apk` |
+| <img src="assets/logos/abyssal-garden.png" width="44" alt="AbyssalGarden" /> | **[AbyssalGarden 深海花园](AbyssalGarden/README.md)**<br />`com.riba2534.abyssalgarden` | 选「潜入深海」自由游动，或选「**鲸歌寻舱**」。在鲸尾和水母亮带分别发声呐，进舱听三声示范，用左、右扳机回奏低、高音。也可选「单手寻舱」。 | [AbyssalGarden-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/AbyssalGarden-v2.0.0-release.apk) |
+| <img src="assets/logos/crimson-loong.png" width="44" alt="CrimsonLoong" /> | **[CrimsonLoong 赤龍](CrimsonLoong/README.md)**<br />`com.riba2534.crimsonloong` | 默认自由观影，按 B 换机位。控制台选「**双龍御珠**」开始双手柄挑战。握住右握把托珠，扣右扳机蓄焰。光环变金时松开右扳机、扣左扳机引雷，共三拍。 | [CrimsonLoong-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/CrimsonLoong-v2.0.0-release.apk) |
+| <img src="assets/logos/oil-paint-3d.png" width="44" alt="OilPaint3D" /> | **[OilPaint3D 立体油画世界](OilPaint3D/README.md)**<br />`com.riba2534.oilpaint3d` | 在极光画室选「**借火入画**」。用右扳机点金盏后松开，沿亮点描三笔，也可用面板辅助。选「去溪桥」引流，让三片叶中至少两片归湾。回访仍选「借火入画」续画。 | [OilPaint3D-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/OilPaint3D-v2.0.0-release.apk) |
+| <img src="assets/logos/star-drift.png" width="44" alt="StarDrift" /> | **[StarDrift 星轨漂移](StarDrift/README.md)**<br />`com.riba2534.stardrift` | 标题页按 X 进入「**首弯练习**」。右扳机给油，推摇杆转弯时按住握把漂移，亮格后松开小喷。回到标题页按 A 跑三圈正赛，或选静态车库、模拟驾驶回放。 | [StarDrift-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/StarDrift-v2.0.0-release.apk) |
+| <img src="SkyCoaster/app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="44" alt="SkyCoaster" /> | **[SkyCoaster 云巅过山车](SkyCoaster/README.md)**<br />`com.riba2534.skycoaster` | 站台默认舒适观景。坐稳后按下任一摇杆居中，点「确认出发」。想计分可在出发前选「**星环挑战**」，按原生仪表提示扣扳机或点按。游戏不调用系统相机。 | [SkyCoaster-v2.0.0-release.apk](https://github.com/riba2534/pico-apps/releases/download/v2.0.0/SkyCoaster-v2.0.0-release.apk) |
 | <img src="assets/logos/iphone-duo.png" width="44" alt="IPhoneDuo" /> | **[IPhoneDuo](IPhoneDuo/README.md)**<br />`com.riba2534.iphoneduo` | **Mixed Stage · VR 旗舰影棚 ↔ MR 透视**<br />双屏 0°–180° 连续柔性折叠、星光白 / 夜空色、2K 原创屏显、双手抓取缩放、注视捏合与 MR 桌面放置 | `v1.0.0`<br />[首版 APK](https://github.com/riba2534/pico-apps/releases/download/v1.0.0/IPhoneDuo-v1.0.0-debug.apk) |
 | <img src="assets/logos/hello-pico.png" width="44" alt="HelloPico" /> | **[HelloPico](HelloPico/README.md)**<br />`com.riba2534.hellopico` | **Planar Window · 极简空间入门模板**<br />基于官方 Planar 模板构建的最小 SpatialUI 平面窗口与交互计数器，用于开发环境与真机链路冒烟验证 | `v1.0.0`<br />[首版 APK](https://github.com/riba2534/pico-apps/releases/download/v1.0.0/HelloPico-v1.0.0-debug.apk) |
 
 ## 实机画面
 
-五款游戏的图片来自 **PICO Space Pro 上的 2.0 开发版**。头显静置，使用应用内机位、辅助操作或模拟驾驶取景，无真人佩戴。以下是设备合成截屏，统一缩至 1280×720。画面取自不同开发阶段，无法据此判断正式包的逐眼清晰度、手柄手感或帧率。
+以下为 PICO Space Pro 的合成截屏。星轨、赤龍、深海和过山车取自 2.0 开发版，头显静置，无真人佩戴。取景用了应用内机位、面板辅助或模拟驾驶。油画沿用早前开发版的雪脊图。点击游戏名可看原图和取景说明。
 
-<p align="center">
-  <img src="assets/screenshots/abyssal-garden/whale-tail.jpg" alt="深海花园，鲸尾附近的水母和海带林" width="880" />
-  <br />
-  <sub><strong>AbyssalGarden 深海花园</strong> — 用开发版机位查看鲸尾圣殿，光柱穿过水母与海带林。</sub>
-</p>
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/abyssal-garden/whale-tail.png" alt="鲸尾形礁石与浮游水母" width="420" /><br /><a href="AbyssalGarden/README.md#实机画面">深海花园</a> · 高画质调试机位</td>
+    <td align="center"><img src="assets/screenshots/crimson-loong/fire-and-ice.png" alt="山谷楼阁上空的冰火交汇" width="420" /><br /><a href="CrimsonLoong/README.md#实机画面">赤龍</a> · 山谷全景暂停在 64.5 秒</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/oil-paint-3d/aurora-ridge.jpg" alt="极光雪脊上的提灯旅人" width="420" /><br /><a href="OilPaint3D/README.md#实机画面">立体油画世界</a> · 早前开发版的极光雪脊</td>
+    <td align="center"><img src="assets/screenshots/star-drift/corner-flare.png" alt="赛车入弯时的车尾火焰" width="420" /><br /><a href="StarDrift/README.md#实机画面">星轨漂移</a> · 模拟驾驶，居中取景</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshots/sky-coaster/waterfall.png" alt="列车沿海面驶向码头与瀑布" width="420" /><br /><a href="SkyCoaster/README.md#实机画面">云巅过山车</a> · 舒适观景，原生仪表</td>
+    <td align="center"><img src="assets/screenshots/iphone-duo/vr-half-fold.jpg" alt="IPhoneDuo 在影棚中折叠至 110°" width="420" /><br /><a href="IPhoneDuo/README.md">IPhoneDuo</a> · 首版影棚画面</td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="assets/screenshots/crimson-loong/fire-and-ice.jpg" alt="赤龍与霜白神龙在山谷上空交锋" width="880" />
-  <br />
-  <sub><strong>CrimsonLoong 赤龍</strong> — 自由观影暂停在冰火交汇处。另看 <a href="assets/screenshots/crimson-loong/dragon-portrait.jpg">近观龙首</a> · <a href="assets/screenshots/crimson-loong/valley-temples.jpg">山谷全景</a></sub>
-</p>
+### 开发版更新间隔
 
-<p align="center">
-  <img src="assets/screenshots/oil-paint-3d/canvas.jpg" alt="画室画架上三道金色笔触与下层水色" width="880" />
-  <br />
-  <sub><strong>OilPaint3D 立体油画世界</strong> — 辅助描线后的画布。另看 <a href="assets/screenshots/oil-paint-3d/wet-paint.jpg">斜看油彩</a> · <a href="assets/screenshots/oil-paint-3d/north-window.jpg">窗边看光</a></sub>
-</p>
+在同一台静置、无人佩戴的头显上，使用开发版单独计时，期间不截图。每秒更新次数为完整间隔数除以总秒数，P95 为间隔的第 95 百分位。其中一批间隔从同轮原始记录补读并核对。
 
-<p align="center">
-  <img src="assets/screenshots/star-drift/garage.jpg" alt="星轨漂移静态车库中的红色赛车" width="880" />
-  <br />
-  <sub><strong>StarDrift 星轨漂移</strong> — 静态车库的侧后视角。另看 <a href="assets/screenshots/star-drift/dashboard.jpg">仪表特写</a> · <a href="assets/screenshots/star-drift/replay.jpg">模拟驾驶回放中的座舱视角</a></sub>
-</p>
+各场景负载不同，不能据此排名或推算头显刷新率、双眼提交帧率。数据只代表这台设备上的应用更新，未验证真人佩戴、实体手柄操作或双眼舒适度。
 
-<p align="center">
-  <img src="assets/screenshots/sky-coaster/lighthouse-drop.jpg" alt="列车沿海湾轨道俯冲，左侧是红白灯塔" width="880" />
-  <br />
-  <sub><strong>SkyCoaster 云巅过山车</strong> — 普通视角下从山脊向灯塔俯冲。另看 <a href="assets/screenshots/sky-coaster/summit.jpg">山顶</a> · <a href="assets/screenshots/sky-coaster/cave.jpg">穿洞</a></sub>
-</p>
+| 游戏 | 取样场景 | 完整间隔数 | 每秒更新次数 | P95 毫秒 |
+| --- | --- | ---: | ---: | ---: |
+| 星轨漂移 | 图集仪表，模拟驾驶 | 2965 | 89.91 | 11.535 |
+| 赤龍 | 常规山谷全景，第 48 至 78 秒 | 1163 | 38.75 | 35.723 |
+| 深海花园 | 高档鲸尾，约 30 秒 | 900 | 30.00 | 34.640 |
+| 立体油画世界 | 极光雪脊稳定段 | 1587 | 87.91 | 11.588 |
+| 云巅过山车 | 原生仪表，舒适观景整圈行进 | 10681 | 89.96 | 11.836 |
 
-<p align="center">
-  <img src="assets/screenshots/iphone-duo/vr-half-fold.jpg" alt="IPhoneDuo VR 影棚展厅" width="880" />
-  <br />
-  <sub><strong>IPhoneDuo</strong> — 首版实机画面，星光白机身在 VR 影棚中折叠至 110°。</sub>
-</p>
+- 星轨由电脑驾驶。赤龍在第 63 至 67.5 秒进入对波时，每秒约更新 30 次。
+- 深海在同一位置切到中、低档，每秒分别更新 30.00、43.16 次。油画到达木屋、画架 3 秒后分别为 89.37、87.81 次，未计切场。
+- 过山车行进中有 156 个间隔超过 22.22 毫秒，阶段切换时还有更长的间隔。
 
 ## 快速安装到 PICO 头显
 
 ### 1. 下载与核验
 
-从 [GitHub Releases](https://github.com/riba2534/pico-apps/releases) 下载同一版本的 APK 和 `SHA256SUMS.txt`，放在同一目录。以下以深海花园为例。请确认校验结果中出现所选文件并显示 `OK`。
+从[应用一览](#应用一览)下载所选 APK 和同版 `SHA256SUMS.txt`，放在同一目录。请确认校验结果中出现所选文件并显示 `OK`。以下安装步骤以深海花园为例。
 
 ```bash
 # macOS
@@ -105,7 +105,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 sha256sum --ignore-missing -c SHA256SUMS.txt
 ```
 
-**GitHub 侧载签名。** 五款游戏的 `-release.apk` 是不可调试、非测试的 Release 构建。为方便从首版覆盖升级，五款游戏沿用首版的 Android Debug 证书。该证书仅用于 GitHub 侧载，与商店发行签名不同。
+**GitHub 侧载签名。** 五款游戏的 `-release.apk` 是不可调试、非测试的 Release 构建。五款游戏均用首版的本地开发证书（Android Debug）签署，便于首版已有的四款游戏原位升级。该证书仅用于 GitHub 侧载，与商店发行签名不同。
 
 将 Android SDK Build Tools 35.0.0 所在目录加入 `PATH`，执行以下命令。确认验证通过、签名者仅一名，且证书 SHA-256 为 `783b25241454617eb356e3c61c753bb1b8f1d8426b8d8a1d3275298e89ec16c8`。
 
@@ -121,7 +121,14 @@ apksigner verify --verbose --print-certs AbyssalGarden-v2.0.0-release.apk
 adb install -r AbyssalGarden-v2.0.0-release.apk
 ```
 
-覆盖安装前请确认包名和签名一致，版本号未倒退。自编调试包通常使用本机生成的另一张证书。签名不符、校验失败或版本倒退时请停止，避免卸载导致存档丢失。
+原位升级时，请核对应用 ID（包名）相同、签名证书兼容、版本码不降低，并保留应用数据。自编调试包通常使用另一张证书。校验失败、签名不符或需要降级时请停止，别卸载或清除数据。不能保证跨签名覆盖、降级或换机后仍可读取存档。
+
+### 3. 启动、重玩与退出
+
+四款升级游戏保留首版的应用 ID 和启动入口。请从头显应用库打开游戏，等加载画面消失、菜单可以操作后再开始。暂停、隐藏菜单和回站都不会退出应用。要关闭游戏，请使用头显的系统界面。
+
+- 深海在同一次潜游中可从菜单继续或重新寻舱。赤龍点「再试」重开挑战。两款都只保留本次运行的进度。
+- 星轨正赛记录本机最佳圈与轨迹。油画只存一幅挑战画作，「再画一幅」会替换它。过山车只在挑战到站结算时保存各档最佳分。
 
 ## 从源码构建
 
@@ -181,7 +188,7 @@ pico-apps/
 
 ### 版本发布规范与自动化脚本
 
-[打包脚本](scripts/release.sh)默认只在本机运行，`--dry-run` 显式指定本地演练。使用新的输出目录，默认路径为 `dist/<tag>/`，也可用 `--out-dir` 指定，已有目录不会被覆盖。`--out-dir` 和 `--notes-file` 后必须提供路径。含空格的路径用引号括起，文件名以 `-` 开头时加 `./` 前缀。
+[打包脚本](scripts/release.sh)默认只在本机运行，`--dry-run` 显式指定本地演练。使用新的输出目录，默认路径为 `dist/<tag>/`，也可用 `--out-dir` 指定。请放在各工程的构建输出目录之外。已有目录不会被覆盖，若输出目录混入其他 APK，脚本也会中止。`--out-dir` 和 `--notes-file` 后必须提供路径。含空格的路径用引号括起，文件名以 `-` 开头时加 `./` 前缀。
 
 | 范围 | 标签 | 文件名 | 本地命令示例 |
 | --- | --- | --- | --- |
@@ -190,7 +197,7 @@ pico-apps/
 
 `--games` 只包含「应用一览」中的五款全沉浸游戏。命令版本必须匹配各工程的 `versionName`，`versionCode` 按 `X × 10000 + Y × 100 + Z` 计算。脚本不改版本。
 
-Debug 仅供本地打包。`--app` 省略 `--release` 时生成 Debug 包。旧选项 `--all` 仅适用于首版六款版本一致的检出，当前版本混用会中止，无法生成校验清单。即使使用 `--skip-build`，也需要 Android SDK Build Tools 35.0.0 的 `aapt` 读取实际 APK 并核对版本。
+Debug 仅供本地打包。`--app` 省略 `--release` 时生成 Debug 包。旧选项 `--all` 仅适用于首版六款版本一致的检出，当前版本混用会中止，无法生成校验清单。Release 不能跳过构建或测试。Debug 即使使用 `--skip-build`，也需要 Android SDK Build Tools 35.0.0 的 `aapt` 读取实际 APK 并核对版本。
 
 签名者在仓库外保管首版密钥库，设置 `PICO_KEYSTORE` 和 `PICO_KEY_ALIAS`。脚本从标准输入读取一次口令，库和密钥使用相同口令。勿提交本地配置、口令或密钥库。脚本逐项运行正式版测试、Lint 和构建，核对包名、版本、启动入口、架构、调试及测试标记、ZIP 对齐和签名指纹，最后生成并复核 `SHA256SUMS.txt`。
 
