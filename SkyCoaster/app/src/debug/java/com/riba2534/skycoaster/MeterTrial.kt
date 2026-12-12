@@ -47,6 +47,8 @@ internal class MeterTrial {
         if(!requested) return
         try {
             val glyphs=MotionMesh()
+            val opaque=try { glyphs.isOpaque() } catch(_: Exception) { false }
+            if(!opaque) { fallback("material"); return }
             add(glyphs.entity)
             mesh=glyphs
             active=true
@@ -135,7 +137,7 @@ internal class MeterTrial {
                     MeterScale.box(b.size.x,b.size.y,b.center.x,b.center.y)
                 } ?: "absent"
             } catch(_: Exception) { "error" }
-            " ${scale.report()} boxMm=$box"
+            " ${scale.report()} boxMm=$box opaque=${if(mesh!=null) "checked" else "unverified"}"
         }
         return "dial=${if(requested) "atlas" else "native"} writes=${stream?.writes?:0} " +
             "clears=${stream?.clears?:0} visible=$display fallback=$reason$details"

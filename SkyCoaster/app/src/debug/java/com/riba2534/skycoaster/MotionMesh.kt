@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.resource.*
@@ -27,19 +28,38 @@ internal class MotionMesh {
 
     private val texture=with(MotionStream) {
         val page=createBitmap(W,H)
+        // Composite antialiased coverage into the panel colour before generating mip levels.
+        val indigo=0xff10283a.toInt()
+        page.eraseColor(indigo)
+        page.setHasAlpha(false)
         val canvas=Canvas(page)
         val baseline=(paint.ascent()+paint.descent())*.5f
+        // Reinforce the two thinnest marks before mip generation, without changing advances.
+        val fineStroke=Paint(paint).apply { style=Paint.Style.STROKE; strokeWidth=2f }
         // Reserve a mirrored lower half so either vertical UV convention yields upright digits.
         repeat(2) {
-            for((i,c) in GLYPHS.withIndex()) if(c!=' ') {
-                canvas.drawText(c.toString(),(i%8+.5f)*CELL,(i/8+.5f)*CELL-baseline,paint)
+            for(face in stream.faces) {
+                var left=face.u-face.span*.5f
+                for(c in face.text) {
+                    val width=stream.advance(c)
+                    val x=left+width*.5f
+                    val y=face.v-baseline
+                    if(c!=' ') canvas.drawText(c.toString(),x,y,paint)
+                    if(c=='·' || c=='/') canvas.drawText(c.toString(),x,y,fineStroke)
+                    left+=width
+                }
             }
             canvas.scale(1f,-1f,0f,H*.5f)
         }
+        val x=cap.u.toInt()
+        val y=cap.v.toInt()
+        check(!page.hasAlpha() && page[x,y]==indigo && page[x,H-1-y]==indigo)
         TextureResource.create(page,TextureCreateOption().apply { mipmapMode=TextureMipmapMode.GENERATE_ALL })
     }
 
-    private val material=UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+    private val material=UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+        setDepthTest(true)
+        setDepthWrite(true)
         setBaseColor(Color4(1f,1f,1f,1f))
         setBaseColorTextureParameter(MaterialTextureParameter(texture,MaterialTextureSampler().apply {
             minFilter=SamplerMinFilter.LINEAR_MIPMAP_LINEAR
@@ -85,5 +105,7 @@ internal class MotionMesh {
         }
     }
     val entity=ModelEntity(mesh,material).apply { enabled=false }
+    fun isOpaque()=material.getBlendingMode()==BlendingMode.OPAQUE &&
+        material.getDepthTest() && material.getDepthWrite()
     fun upload()=mesh.updateRawMeshVertexBuffer(0) { stream.write(it) }
 }
