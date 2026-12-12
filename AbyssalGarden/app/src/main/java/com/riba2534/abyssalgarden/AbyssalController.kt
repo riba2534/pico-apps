@@ -373,7 +373,7 @@ object AbyssalController {
                 loadTimeMs = handle.loadTimeMs,
             )
         }
-        Log.i(
+        if (DEBUG_DIAGNOSTICS) Log.i(
             TAG,
             "Ready: loadMs=${handle.loadTimeMs} entities=${handle.totalEntities} " +
                 "verts=${handle.totalVertices} tris=${handle.totalTriangles}",

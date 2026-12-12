@@ -1376,45 +1376,105 @@ static MeshOut makeShipwreck() {
     }
     out.indices = std::move(g.idx);
 
-    // Raised inner face, bevels, end shadow and narrow, irregular earlywood
-    // ridges. The original overlapping structural timbers remain behind it.
-    auto face = [&](float x0,float x1,int k) {
-        float cy=-3.85f+k*.53f, front=-1.94f+.085f+(k%2)*.006f;
-        constexpr int nx=26, ny=42;
-        uint32_t base=out.vertCount();
-        for (int j=0;j<=ny;++j) for (int i=0;i<=nx;++i) {
-            float t=float(i)/nx, row=float(j)/ny;
-            float x=lerpf(x0,x1,t);
-            float y=cy+.261f*(2*row-1);
-            float edge=std::min(j,ny-j);
-            float grain=.83f*std::sin(2.14f*j+.51f*x+k)+.47f*std::sin(3.16f*x+j*2.71f);
-            float fissure=std::pow(std::max(0.f,std::cos(1.38f*j+x*.39f+k)),7.f);
-            float knot=(x-.67f*std::sin(k*3.8f))*4;
-            float warp=std::exp(-knot*knot)*std::sin(PI*row);
-            y+=(.004f*grain+.012f*warp)*std::sin(PI*row);
-            float z=front+(edge==0?.002f:.015f+.002f*grain);
-            float ao=(edge==0?.42f:.83f+.19f*grain-.19f*warp-.24f*fissure)*(.78f+.22f*ss(0,.18f,1.68f-std::fabs(x)));
-            float bevel=edge==0?(j==0?-.72f:.72f):.16f*grain;
-            out.addVert({x,y,z},norm3({0,bevel,1}),{3.f/12,.12f,ao,.44f},{1,0});
-            if (i && j) {
-                auto n=base+j*(nx+1)+i;
-                out.quad(n-nx-2,n-nx-1,n,n-1);
+    // Reuse the inner skin budget for milled stock, scarf joints and wet seams.
+    const V4 verdigris{4.f/12,.043f,.225f,.48f},iron{7.f/12,.98f,.31f,.18f};
+    const V4 gold{7.f/12,.075f,.54f,.86f};
+    auto hexHead=[&](V3 p,V3 n,V3 tangent,float r,float shift) {
+        V3 up=cross3(n,tangent);
+        auto ring=[&](float ra,float rb,float ha,float hb,V4 tint,float bevel) {
+            int first=out.vertCount();
+            for(int k=0;k<6;k++){
+                float a=TAU*k/6+shift;
+                V3 u=tangent*std::cos(a)+up*std::sin(a);
+                out.addVert(p+u*(r*ra)+n*(r*ha),norm3(n+u*bevel),tint,{1,0});
+                out.addVert(p+u*(r*rb)+n*(r*hb),norm3(n+u*(bevel*.62f)),tint,{1,0});
+                int i=first+2*k,j=first+2*((k+1)%6);
+                out.quad(i,j,j+1,i+1);
+            }
+            return first;
+        };
+        ring(1.34f,.68f,-.09f,.15f,iron,.45f);
+        uint32_t h=ring(.86f,.61f,.13f,.49f,gold,1.8f)+1;
+        for(int k=1;k<=4;k++)out.tri(h,h+2*k,h+2*k+2);
+    };
+    // Back, sides and shelf lips share the original wood material. The
+    // two extra samples on each axis describe a 14 mm bevel at each edge.
+    enum Board { LIP, BACK, SIDE };
+    auto oak=[&](V3 origin,V3 face,V3 along,float length,float height,int nx,int ny,Board pattern,float grainCode) {
+        V3 up=cross3(face,along);
+        float seed=h31({origin.x*2,origin.y*3,origin.z*4})*80;
+        float knot=(.12f+.77f*fractf(seed))*length;
+        auto first=out.vertCount();
+        for(int j=0;j<=ny;j++)for(int i=0;i<=nx;i++) {
+            auto edge=[](int i,int nx,float length){
+                if (!i) return 0.f;
+                if (i==nx) return length;
+                return .014f+(length-.028f)*float(i-1)/(nx-2);
+            };
+            float u=edge(i,nx,length),v=edge(j,ny,height);
+            bool end=!i||i==nx,lip=!j||j==ny;
+            float hew=fbm_wgsl({u*4,v*22,seed},3);
+            float aged=vn_wgsl({u*3,v*3,seed});
+            float wet=ss(.47f,.73f,fbm_wgsl({u*8+v*.55f,v*.9f,seed},3))*(.33f+.67f*v/height);
+            float scar=std::exp(-std::pow((u-knot)*4.f,2.f)-std::pow((v-height*.54f)*9.f,2.f));
+            float slash=std::pow(std::max(0.f,std::cos(v*125.f+u*2+scar*4+hew+seed)),6.f);
+            float line=std::sin(123*v+.5f*u+seed+9*scar+hew);
+            float tone=.637f+.38f*aged+.48f*(hew-.5f)+.087f*line-.21f*slash-.25f*wet-.26f*scar;
+            if(pattern==BACK) {
+                V3 q=origin+along*u+up*v;
+                float rad=len2(std::fabs(q.x)-.92f,q.y+1.2f);
+                tone*=.45f+.55f*ss(.257f,.32f,rad);
+                tone*=.70f+.30f*ss(.055f,.23f,std::fabs(q.y+1.54f));
+            }
+            if(pattern==SIDE)tone*=.70f+.30f*ss(0,.36f,u);
+            float bevel=(end||lip)?0.f:.012f+.003f*hew;
+            if(end||lip)tone=.10f;
+            else if (i==1||j==1||i==nx-1||j==ny-1)tone+=.18f;
+            float ao=clampf(tone,.105f,1.f);
+            float sky=pattern==SIDE?.66f+.21f*aged:.31f+.24f*aged;
+            V3 n=norm3(face+up*((lip?(j?.93f:-.80f):.26f*line)+.23f*(hew-.51f)) +along*(end?(i?.95f:-.95f):.25f*(aged-.49f)));
+            V3 pt=origin+along*u+up*(v+std::sin(PI*v/height)*(.024f*(hew-.5f)+.025f*scar))+face*bevel;
+            out.addVert(pt,n,{3.f/12,grainCode,ao,sky},{1,0});
+            if(i&&j){int l=first+j*(nx+1)+i;out.quad(l-nx-2,l-nx-1,l,l-1);}
+        }
+        auto rivet=[&](float u,float v){
+            hexHead(origin+along*u+up*v+face*.014f,face,along,.017f,2*seed);
+        };
+        auto fasten=[&](float u){
+            if (height<.2f) rivet(u,.5f*height);
+            else for (float v : {height*.21f,height*.8f}) rivet(u,v);
+        };
+        if (pattern==SIDE) fasten(.078f);
+        else if (length>.34f) for(float u : {.047f,length-.047f}) fasten(u);
+    };
+    for(int k=0;k<7;k++){
+        float bottom=-3.85f+.53f*k-.262f;
+        auto plank=[&](float x,float r) {
+            oak({x,bottom,-1.853f+.006f*(k%2)},{0,0,1},{1,0,0},r-x,.524f,4+int((r-x)*8),14,BACK,.12f);
+        };
+        if(k==5){plank(-1.75f,-1.19f);plank(-.65f,.65f);plank(1.19f,1.75f);}
+        else {
+            float cut=(k%2?.78f:-.56f)+.27f*std::sin(6.66f*k);
+            plank(-1.75f,cut-.002f);plank(cut+.002f,1.75f);
+        }
+        // Two pairs of cleats on each side plank beside the console.
+        if(k>=2&&k<=4)for(float sign:{-1.f,1.f}){
+            float x=sign*(1.702f-.006f*(k%2));
+            for(float z:{-.92f,.65f}){
+                oak({x,bottom,z-sign*.078f},{-sign,0,0},{0,0,sign},.156f,.524f,6,7,SIDE,.62f);
             }
         }
-    };
-    for (int k=0;k<7;++k) {
-        if (k!=5) face(-1.75f,1.75f,k);
-        else {
-            face(-1.75f,-1.19f,k);
-            face(-.65f,.65f,k);
-            face(1.19f,1.75f,k);
-        }
     }
+    for(float y:{-1.54f,-2.99f}) {
+        float front=y>-2?-1.053f:-.968f;
+        oak({-1.74f,y-.073f,front},{0,0,1},{1,0,0},3.48f,.146f,43,6,LIP,.12f);
+        for (float x:{-1.48f,-.69f,.69f,1.48f})hexHead({x,y,front+.014f},{0,0,1},{1,0,0},.031f,x*.9f);
+    }
+
     // True openings in plank 5, backed by inset blue deadlights. The
     // matched outer square closes the timber around the round bore.
     const V4 brass{7.f/12,.075f,.54f,.65f};
     const V4 timber{3.f/12,.12f,.78f,.44f};
-    const V4 glass{7.f/12,.98f,.834f,.64f};
     auto port = [&](float x) {
         constexpr int sides=40;
         auto point = [&](float r,float z,float a,bool square=false) {
@@ -1438,20 +1498,34 @@ static MeshOut makeShipwreck() {
         band(.205f,-2.031f,.205f,-1.834f,timber);
         band(.257f,-1.859f,.257f,-1.808f,brass);
         band(.257f,-1.808f,.243f,-1.795f,brass);
-        band(.243f,-1.795f,.209f,-1.795f,brass);
+        band(.243f,-1.795f,.209f,-1.795f,verdigris);
+        band(.236f,-1.793f,.216f,-1.793f,brass);
+        band(.188f,-1.767f,.181f,-1.764f,iron);
         band(.209f,-1.795f,.191f,-1.763f,brass);
         band(.191f,-1.763f,.166f,-1.771f,brass);
-        band(.166f,-1.771f,.166f,-1.927f,brass);
+        band(.166f,-1.771f,.166f,-1.927f,verdigris);
         band(.166f,-1.927f,.206f,-1.935f,brass);
-        auto mid=out.addVert({x,-1.2f,-1.865f},{0,0,1},glass,{1,0});
-        RawGeo studs;
-        for (int k=0;k<sides;++k) {
+
+        // Stay on the unlit side of every note key. Use the glass response
+        // with a shallow crown, so the highlight moves when the viewer leans.
+        const V4 pane={7.f/12,.899f,.65f,.84f};
+        auto mid=out.addVert({x,-1.2f,-1.865f},{0,.277f,.96f},pane,{1,0});
+        for(int j=1;j<=5;j++) for(int k=0;k<sides;k++){
             float a=TAU*k/sides;
-            out.addVert(point(.169f,-1.894f,a),norm3({.3f*std::cos(a),.3f*std::sin(a),1}),glass,{1,0});
-            out.tri(mid,mid+1+k,mid+1+(k+1)%sides);
-            if (k%5==0) studs.tube({point(.226f,-1.80f,a),point(.226f,-1.778f,a)},
-                [](int i){return i?.009f:.015f;},8,true,[](int){return 1.f;});
+            float u=j*.2f;
+            auto p=point(.17f*u,-1.865f-.029f*u*u,a);
+            float r=u*std::cos(a),v=u*std::sin(a);
+            V3 n=norm3({r*.86f,.27f+v*1.2f+.065f*std::sin(16*r+3*v),1.f-u*u*.73f});
+            auto i=out.addVert(p,n,pane,{1,0});
+            auto b=mid+1+(j-1)*sides+((k+1)%sides);
+            if(j==1)out.tri(mid,i,b);
+            else out.quad(i-sides,i,b,b-sides);
         }
+        for (int k=0;k<sides;k+=5){
+            float a=TAU*k/sides;
+            hexHead(point(.226f,-1.790f,a),{0,0,1},{1,0,0},.020f,a);
+        }
+        RawGeo studs;
         for (float a : {0.f,PI*.5f})
             studs.tube({point(.177f,-1.81f,a),point(.177f,-1.81f,a+PI)},
                 [](int){return .008f;},8,true,[](int){return 1.f;});
@@ -1562,8 +1636,27 @@ static MeshOut makeShipwreck() {
                 for (int k=0; k<slices; ++k) {
                     float a = k * TAU/slices;
                     V3 n = norm3({(next.y-prev.y)*std::cos(a),prev.x-next.x,(next.y-prev.y)*std::sin(a)});
-                    for (auto h : {prev,next})
-                        out.addVert(point(h.x,h.y,a),n,{7.f/12,id,surface,0.68f},{1.f,0.f});
+                    for (auto h : {prev,next}) {
+                        // Preserve the entrance lamps and the single/double
+                        // pitch inlays exactly. Shape highlights on the case.
+                        if(id<.15f||surface>.75f){
+                            out.addVert(point(h.x,h.y,a),n,{7.f/12,id,surface,.68f},{1,0});continue;
+                        }
+                        float wear=fbm_wgsl({3*std::cos(a),h.y*7,3*std::sin(a)+id},3);
+                        V4 tag={7.f/12,id,surface,.39f+wear*.56f};
+                        auto normal=n;
+                        if(surface==.55f){
+                            normal=norm3(n+V3{.23f*std::sin(7*a),.51f*(wear-.5f),.08f*std::cos(8*a)});
+                            if (std::fabs(h.y)>.4f && std::fabs(h.y)<.45f) tag.w=.12f;
+                        }else if(surface==.66f){
+                            float roll=std::pow(std::max(0.f,std::cos(9*a-.65f)),12.f);
+                            float shoulder=ss(.18f,.38f,h.y);
+                            normal=norm3(n+V3{.16f*std::sin(9*a),.15f+1.25f*roll+1.05f*shoulder+.17f*(wear-.5f),0});
+                        }else if(surface<.1f){
+                            tag=surface<.04f?iron:verdigris;
+                        }
+                        out.addVert(point(h.x,h.y,a),normal,tag,{1,0});
+                    }
                     int i = base + 2*k, j = base + 2*((k+1)%slices);
                     out.quad(i,i+1,j+1,j);
                 }
@@ -1579,6 +1672,20 @@ static MeshOut makeShipwreck() {
         for (float y : {-0.18f,0.11f,0.21f}) {
             float w = y < 0 ? .046f : .026f;
             profile({{.27f,y-w},{.297f,y-w},{.297f,y+w},{.27f,y+w}},y<0 ? .81f : .97f);
+        }
+        if(id>.15f) {
+            profile({{.389f,-.612f},{.391f,-.608f},{.391f,-.578f},{.389f,-.572f}},.05f);
+            profile({{.293f,-.498f},{.272f,-.477f}},.02f);
+            profile({{.317f,-.406f},{.322f,-.394f}},.05f);
+            profile({{.321f,.398f},{.321f,.417f}},.02f);
+            profile({{.264f,.485f},{.246f,.494f}},.05f);
+            for(int j=0;j<12;j++){
+                float a=TAU*(j+.5f)/12;
+                V3 n={std::cos(a),0,std::sin(a)};
+                V3 side={std::sin(a),0,-std::cos(a)};
+                hexHead(point(.39f,-.591f,a),n,side,.014f,a);
+                if(j%2)hexHead(point(.32f,.424f,a),n,side,.013f,a);
+            }
         }
         RawGeo bars;
         for (int k=0;k<6;++k) {

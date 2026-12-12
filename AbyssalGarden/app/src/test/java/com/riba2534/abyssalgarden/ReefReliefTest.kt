@@ -133,13 +133,23 @@ class ReefReliefTest {
 
     @Test fun timberReliefAndTwinDeadlights() {
         val ports = intArrayOf(0,0)
+        val rings = List(2) { mutableSetOf<Int>() }
         val grain = mutableSetOf<Int>()
-        records("shipwreck").single().vertices { v ->
+        val hull = records("shipwreck").single()
+        assertTrue(hull.vertexCount < 65536 && hull.indexCount <= 82364 * 3)
+        hull.vertices { v ->
             if (abs(v[1]+1.2f)<.21f && v[2] in -1.90f..-1.86f && abs(abs(v[0])-.92f)<.18f &&
-                abs(v[6]*12-7)<.01f && v[7]>.97f) ports[if (v[0]<0) 0 else 1]++
-            if (v[7]==.12f && v[9]==.44f && v[2] in -1.85f..-1.82f) grain += (v[8]*100).toInt()
+                abs(v[6]*12-7)<.01f && v[8] in .60f..<.73f) {
+                // Use the glass response without selecting any lantern note.
+                assertTrue(v[7] < .92f && (1..3).all { abs(v[7]*4-it) > .38f })
+                val side = if (v[0]<0) 0 else 1
+                ports[side]++
+                rings[side] += (v[2]*1000).toInt()
+            }
+            if (v[7]==.12f && v[9]<.60f && v[2] in -1.85f..-1.82f) grain += (v[8]*100).toInt()
         }
-        assertArrayEquals(intArrayOf(41,41), ports)
+        assertArrayEquals(intArrayOf(201,201), ports)
+        assertTrue(rings[0] == rings[1] && rings[0].size == 6)
         assertTrue(grain.size >= 24)
     }
 
@@ -152,7 +162,9 @@ class ReefReliefTest {
                 assertTrue(v[8] < .6f)
                 fans[if (v[0]<0) 0 else 1]++
             }
-            if (abs(v[6]*12f-4)<.01f) {
+            // The cabinet's oxidized trim also uses the porous surface.
+            if (abs(v[6]*12f-4)<.01f && v[7]!=.043f) {
+                assertTrue(v[7]==.166f || v[7]==.229f)
                 assertTrue(abs(v[0])>1.05f)
                 body[if (v[0]<0) 0 else 1]++
             }
